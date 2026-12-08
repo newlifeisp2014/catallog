@@ -96,16 +96,17 @@ async function downloadAndStoreImage(gameId, url) {
     try {
         // إذا كانت الصورة مرفوعة مسبقاً كصورة مخصصة مؤقتة (/api/games/image/img_...)، اربطها بمعرف اللعبة مباشرة
         if (url.startsWith('/api/games/image/')) {
-            const existingImgId = url.replace('/api/games/image/', '').trim();
+            const existingImgId = url.replace('/api/games/image/', '').split('?')[0].trim();
             if (existingImgId && existingImgId !== gameId) {
                 const imgCheck = await pool.query('SELECT image_data, mime_type, source_url FROM game_images WHERE id = $1', [existingImgId]);
                 if (imgCheck.rows.length > 0) {
                     const row = imgCheck.rows[0];
-                    await saveGameImageToDB(gameId, row.image_data, row.mime_type, row.source_url);
+                    const okCopy = await saveGameImageToDB(gameId, row.image_data, row.mime_type, row.source_url);
+                    if (!okCopy) return url;
                     if (existingImgId.startsWith('img_')) {
                         await pool.query('DELETE FROM game_images WHERE id = $1', [existingImgId]).catch(() => {});
                     }
-                    return `/api/games/image/${gameId}`;
+                    return `/api/games/image/${gameId}?v=${Date.now()}`;
                 }
             }
             return url;
@@ -113,14 +114,15 @@ async function downloadAndStoreImage(gameId, url) {
 
         // إذا كانت البيانات بصيغة Data URL مباشرة
         if (url.startsWith('data:image/')) {
-            await saveGameImageToDB(gameId, url, 'image/jpeg', '');
-            return `/api/games/image/${gameId}`;
+            const dm = url.match(/^data:(image\/[\w+.-]+);base64,/);
+            const okData = await saveGameImageToDB(gameId, url, dm ? dm[1] : 'image/jpeg', '');
+            return okData ? `/api/games/image/${gameId}?v=${Date.now()}` : null;
         }
 
         const dl = await downloadImageBuffer(url);
         if (dl && dl.buffer) {
-            await saveGameImageToDB(gameId, dl.buffer, dl.contentType, url);
-            return `/api/games/image/${gameId}`;
+            const okDl = await saveGameImageToDB(gameId, dl.buffer, (dl.contentType || 'image/jpeg').split(';')[0].trim(), url);
+            if (okDl) return `/api/games/image/${gameId}?v=${Date.now()}`;
         }
     } catch (e) {
         console.warn('downloadAndStoreImage error:', e.message);
@@ -1383,7 +1385,7 @@ router.get('/image/:id', async (req, res) => {
                 const mime = row.mime_type || `image/${matches[1] === 'jpg' ? 'jpeg' : matches[1]}`;
                 const buf = Buffer.from(matches[2], 'base64');
                 res.set('Content-Type', mime);
-                res.set('Cache-Control', 'public, max-age=31536000, immutable');
+                res.set('Cache-Control', 'public, max-age=3600');
                 return res.send(buf);
             }
         }
@@ -1406,7 +1408,7 @@ router.get('/image/:id', async (req, res) => {
                         const buf = fs.readFileSync(fullPath);
                         await saveGameImageToDB(id, buf, 'image/jpeg', '');
                         res.set('Content-Type', 'image/jpeg');
-                        res.set('Cache-Control', 'public, max-age=31536000, immutable');
+                        res.set('Cache-Control', 'public, max-age=3600');
                         return res.send(buf);
                     }
                 }
