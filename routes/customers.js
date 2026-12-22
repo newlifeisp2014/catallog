@@ -1,21 +1,31 @@
 const express = require('express');
 const pool = require('../db');
 const verifyToken = require('../middleware/auth');
+const { normalizePhone } = require('../lib/helpers');
 const router = express.Router();
 
 // Get all customers (Admin protected)
 router.get('/', verifyToken, async (req, res) => {
     try {
         const result = await pool.query('SELECT phone, name, points, created_at FROM customers ORDER BY points DESC, created_at DESC');
-        res.json({ data: result.rows });
+        // نفس الزبون مسجل بصيغتين (07 و +964) يظهر مرة واحدة. ما ينحذف شي من قاعدة البيانات
+        const merged = new Map();
+        for (const c of result.rows) {
+            const phone = normalizePhone(c.phone) || c.phone;
+            const prev = merged.get(phone);
+            if (!prev) { merged.set(phone, { ...c, phone }); continue; }
+            prev.points += c.points || 0;
+            if (c.created_at > prev.created_at) { prev.name = c.name; prev.created_at = c.created_at; }
+        }
+        res.json({ data: [...merged.values()] });
     } catch (error) {
         console.error('Error fetching customers list:', error);
         res.status(500).json({ error: 'Database error' });
     }
 });
 
-// Get customer points by phone
-router.get('/:phone', async (req, res) => {
+// Get customer points by phone (Admin protected)
+router.get('/:phone', verifyToken, async (req, res) => {
     try {
         const { phone } = req.params;
         const result = await pool.query('SELECT name, points FROM customers WHERE phone = $1', [phone]);

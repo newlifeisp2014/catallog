@@ -1,28 +1,23 @@
 const jwt = require('jsonwebtoken');
-require('dotenv').config();
+const { JWT_SECRET } = require('../lib/helpers');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'fallback_secret_key_123';
+function isAdminRequest(req) {
+    const token = String(req.headers['authorization'] || '').split(' ')[1];
+    if (!token) return false;
+    try {
+        const user = jwt.verify(token, JWT_SECRET);
+        if (user.role !== 'admin') return false;
+        req.user = user;
+        return true;
+    } catch {
+        return false;
+    }
+}
 
 function verifyToken(req, res, next) {
-    const token = req.headers['authorization'];
-    
-    if (!token) {
-        return res.status(403).json({ error: 'No token provided. Access denied.' });
-    }
-
-    const tokenPart = token.split(' ')[1]; // Expecting "Bearer TOKEN"
-
-    if (!tokenPart) {
-        return res.status(403).json({ error: 'Malformed token.' });
-    }
-
-    jwt.verify(tokenPart, JWT_SECRET, (err, decoded) => {
-        if (err) {
-            return res.status(401).json({ error: 'Failed to authenticate token.' });
-        }
-        req.user = decoded;
-        next();
-    });
+    if (!isAdminRequest(req)) return res.status(401).json({ error: 'يرجى تسجيل دخول المشرف' });
+    next();
 }
 
 module.exports = verifyToken;
+module.exports.isAdminRequest = isAdminRequest;

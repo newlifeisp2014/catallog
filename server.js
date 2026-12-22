@@ -1,14 +1,14 @@
+// لازم أول سطر حتى db.js يقرأ إعدادات ملف .env
+require('dotenv').config();
 const express = require('express');
 const path = require('path');
 const pool = require('./db');
-require('dotenv').config();
 
 const authRoutes = require('./routes/auth');
 const gamesRoutes = require('./routes/games');
 const ordersRouter = require('./routes/orders');
 const statsRouter = require('./routes/stats');
 const customersRouter = require('./routes/customers');
-const customerAuthRouter = require('./routes/customer_auth');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -46,6 +46,20 @@ app.use(express.static(path.join(__dirname, 'public')));
 // Seed default games if database is empty and never seeded before
 async function initDB() {
     try {
+        await pool.ready;
+
+        // مرة واحدة فقط: نثبت علامة "معربة" على الألعاب التي كانت تنكشف من الاسم،
+        // وبعدها قرار الأدمن هو الذي يمشي
+        const arCheck = await pool.query("SELECT 1 FROM system_settings WHERE key = 'arabic_flags_migrated'");
+        if (arCheck.rows.length === 0) {
+            const all = await pool.query('SELECT id, name, name_ar, description, notes FROM games WHERE is_arabic IS NOT TRUE');
+            const ids = all.rows
+                .filter(g => gamesRoutes.detectArabicGame(g.name, g.name_ar, g.description, g.notes))
+                .map(g => g.id);
+            await pool.query('UPDATE games SET is_arabic = true WHERE id = ANY($1)', [ids]);
+            await pool.query("INSERT INTO system_settings (key, value) VALUES ('arabic_flags_migrated', 'true') ON CONFLICT (key) DO NOTHING");
+        }
+
         const seedCheck = await pool.query("SELECT value FROM system_settings WHERE key = 'default_games_seeded'");
         if (seedCheck.rows.length === 0) {
             const gamesCount = await pool.query('SELECT COUNT(*) FROM games');
@@ -88,7 +102,6 @@ app.use('/api/games', gamesRoutes);
 app.use('/api/orders', ordersRouter);
 app.use('/api/stats', statsRouter);
 app.use('/api/customers', customersRouter);
-app.use('/api/auth/customer', customerAuthRouter);
 
 // Main page
 app.get('/', (req, res) => {

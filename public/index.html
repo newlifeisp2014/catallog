@@ -132,14 +132,6 @@
             <i class="fas fa-database"></i>
             <span id="heroSize">-- GB</span>
           </span>
-          <span class="hero-meta-badge" id="heroYearBadge">
-            <i class="fas fa-calendar-alt"></i>
-            <span id="heroYear">2026</span>
-          </span>
-          <span class="hero-meta-badge hero-meta-badge--rating" id="heroRatingBadge">
-            <i class="fas fa-star"></i>
-            <span id="heroRating">4.8 من 5</span>
-          </span>
           <div class="hero-genre-tags" id="heroGenreTags">
             <!-- Dynamic Genre Tags -->
           </div>
@@ -313,7 +305,7 @@
         <form class="checkout-form" id="checkoutForm" onsubmit="submitOrder(event)" novalidate>
           <div class="form-field">
             <label for="customerPhone">رقم الهاتف *</label>
-            <input type="tel" id="customerPhone" class="form-input" placeholder="07xxxxxxxxx" required autocomplete="tel" oninput="handleCustomerPhoneLookup(this.value)">
+            <input type="tel" id="customerPhone" class="form-input" placeholder="07xxxxxxxxx" required autocomplete="tel">
           </div>
 
           <div class="form-field">
@@ -366,6 +358,6 @@
   <div class="toast-container" id="toastContainer" aria-live="assertive"></div>
 
   <!-- ─── Scripts ─── -->
-  <script src="/js/main.js"></script>
+  <script src="/js/main.js?v=3.0"></script>
 </body>
 </html>

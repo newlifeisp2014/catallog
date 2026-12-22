@@ -301,7 +301,7 @@
 
       <div class="error-msg" id="errorMsg" role="alert">
         <i class="fas fa-exclamation-circle"></i>
-        اسم المستخدم أو كلمة المرور غير صحيحة
+        <span id="errorText">اسم المستخدم أو كلمة المرور غير صحيحة</span>
       </div>
 
       <button type="submit" class="login-btn" id="loginBtn">
@@ -340,9 +340,10 @@
           btn.innerHTML = '<i class="fas fa-check"></i> تم الدخول!';
           setTimeout(() => window.location.href = '/admin.html', 400);
         } else {
-          throw new Error();
+          throw new Error(data.message);
         }
-      } catch {
+      } catch (ex) {
+        document.getElementById('errorText').textContent = ex.message || 'تعذر تسجيل الدخول، حاول مجدداً';
         err.style.display = 'block';
         document.getElementById('password').value = '';
         document.getElementById('password').focus();

@@ -1,6 +1,7 @@
 const express = require('express');
 const pool = require('../db');
 const verifyToken = require('../middleware/auth');
+const { newGameId } = require('../lib/helpers');
 const router = express.Router();
 const fs = require('fs');
 const path = require('path');
@@ -43,10 +44,19 @@ function downloadImageBuffer(url) {
                 if (resp.statusCode !== 200) return resolve(null);
 
                 const contentType = resp.headers['content-type'] || 'image/jpeg';
+                // صفحة خطأ أو ملف ضخم مو صورة لعبة
+                if (!/^(image\/|application\/octet-stream)/i.test(contentType)) { resp.resume(); return resolve(null); }
                 const chunks = [];
-                resp.on('data', chunk => chunks.push(chunk));
+                let size = 0;
+                resp.on('error', () => resolve(null));
+                resp.on('data', chunk => {
+                    size += chunk.length;
+                    if (size > 10 * 1024 * 1024) { req.destroy(); return resolve(null); }
+                    chunks.push(chunk);
+                });
                 resp.on('end', () => {
                     const buffer = Buffer.concat(chunks);
+                    if (buffer.length === 0) return resolve(null);
                     resolve({ buffer, contentType });
                 });
             });
@@ -1011,8 +1021,8 @@ async function searchGameImage(query, category = 'default') {
 // Get all games (public) with pagination and sorting
 router.get('/', async (req, res) => {
     try {
-        const page = parseInt(req.query.page) || 1;
-        const limit = parseInt(req.query.limit) || 1000;
+        const page = Math.max(1, parseInt(req.query.page) || 1);
+        const limit = Math.min(5000, Math.max(1, parseInt(req.query.limit) || 1000));
         const offset = (page - 1) * limit;
         const category = req.query.category;
         const sort = req.query.sort || 'alpha';
@@ -1066,7 +1076,7 @@ router.get('/', async (req, res) => {
             available: row.available !== false,
             hardDrive: row.hard_drive,
             isNew: Boolean(row.is_new),
-            isArabic: Boolean(row.is_arabic) || detectArabicGame(row.name, row.name_ar, row.description, row.notes),
+            isArabic: Boolean(row.is_arabic),
             platform: row.platform || 'PS4',
             createdAt: row.created_at
         }));
@@ -1092,7 +1102,7 @@ router.post('/', verifyToken, async (req, res) => {
             return res.status(400).json({ error: 'يرجى ملء كافة الحقول الأساسية (الاسم، السعر، الحجم)' });
         }
 
-        const id = 'ps4_' + Date.now().toString().slice(-6);
+        const id = newGameId();
         const finalNameAr = (nameAr && nameAr.trim() !== '') ? nameAr.trim() : name.trim();
         const finalIsNew = (isNew !== undefined) ? Boolean(isNew) : true;
         const finalAvailable = (available !== undefined) ? Boolean(available) : true;
@@ -1140,9 +1150,8 @@ router.post('/', verifyToken, async (req, res) => {
             finalImage = getPlaceholderImage(name, finalCategory);
         }
 
-        const finalIsArabic = (isArabic !== undefined)
-            ? Boolean(isArabic)
-            : detectArabicGame(name.trim(), finalNameAr, finalDescription, notes || '');
+        const finalIsArabic = Boolean(isArabic)
+            || detectArabicGame(name.trim(), finalNameAr, finalDescription, notes || '');
 
         await pool.query(
             'INSERT INTO games (id, name, name_ar, price, size, category, image, description, trailer, notes, hard_drive, is_new, is_arabic, platform, available) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)',
@@ -1157,7 +1166,7 @@ router.post('/', verifyToken, async (req, res) => {
         });
     } catch (error) {
         console.error('Error adding game:', error);
-        res.status(500).json({ error: 'حدث خطأ في قاعدة البيانات: ' + error.message });
+        res.status(500).json({ error: 'حدث خطأ في قاعدة البيانات' });
     }
 });
 
@@ -1516,7 +1525,7 @@ router.post('/sync-images-to-db', verifyToken, async (req, res) => {
             // فحص هل اللعبة مخزنة مسبقاً في جدول الصور
             const check = await pool.query('SELECT id FROM game_images WHERE id = $1', [game.id]);
             if (check.rows.length > 0) {
-                if (game.image !== `/api/games/image/${game.id}`) {
+                if (String(game.image || '').split('?')[0] !== `/api/games/image/${game.id}`) {
                     await pool.query('UPDATE games SET image = $1 WHERE id = $2', [`/api/games/image/${game.id}`, game.id]);
                 }
                 storedCount++;
@@ -1527,7 +1536,7 @@ router.post('/sync-images-to-db', verifyToken, async (req, res) => {
 
             // 0. إذا كانت الصورة مرفوعة مسبقاً بمعرف مؤقت (/api/games/image/img_...)
             if (game.image && game.image.startsWith('/api/games/image/')) {
-                const tempId = game.image.replace('/api/games/image/', '').trim();
+                const tempId = game.image.replace('/api/games/image/', '').split('?')[0].trim();
                 const tempCheck = await pool.query('SELECT image_data, mime_type, source_url FROM game_images WHERE id = $1', [tempId]);
                 if (tempCheck.rows.length > 0) {
                     const row = tempCheck.rows[0];
@@ -1592,42 +1601,42 @@ router.post('/sync-images-to-db', verifyToken, async (req, res) => {
     }
 });
 
+// يحفظ الصورة المجلوبة في DB ويرجع مسارها، أو null إذا ما انحفظت
+async function storeFoundImage(id, url) {
+    if (!url || url.includes('placehold.co')) return null;
+    const stored = await downloadAndStoreImage(id, url);
+    return stored && stored.startsWith('/api/games/image/') ? stored : null;
+}
+
 // Refresh game image (Protected) - مع حفظ دائم في DB
 router.post('/refresh-image/:id', verifyToken, async (req, res) => {
     try {
         const { id } = req.params;
 
-        const gameResult = await pool.query('SELECT name, name_ar, category FROM games WHERE id = $1', [id]);
+        const gameResult = await pool.query('SELECT name, name_ar, category, image, description, trailer FROM games WHERE id = $1', [id]);
         if (gameResult.rows.length === 0) {
-            return res.status(404).json({ error: 'Game not found' });
+            return res.status(404).json({ error: 'اللعبة غير موجودة' });
         }
 
         const game = gameResult.rows[0];
-        const searchQuery = game.name || game.name_ar;
+        const searchResult = await searchGameImage(game.name || game.name_ar, game.category);
 
-        const searchResult = await searchGameImage(searchQuery, game.category);
+        // الصورة القديمة تتبدل فقط إذا الجديدة انحفظت فعلاً
+        const newImage = await storeFoundImage(id, searchResult.image);
+        // الوصف والفيديو المكتوبين يبقون، نكمل الناقص فقط، والتصنيف ما ينلمس
+        const description = game.description || searchResult.description || '';
+        const trailer = game.trailer || searchResult.trailer || '';
 
-        let finalImage = searchResult.image;
-        if (finalImage && !finalImage.includes('placehold.co')) {
-            const dbImagePath = await downloadAndStoreImage(id, finalImage);
-            if (dbImagePath) finalImage = dbImagePath;
+        if (!newImage && description === (game.description || '') && trailer === (game.trailer || '')) {
+            return res.status(404).json({ error: 'ما لكينا صورة جديدة، وبقت بيانات اللعبة مثل ما هي' });
         }
 
-        // التصنيف التلقائي
-        const detectedCategory = autoClassifyGame(game.name, game.name_ar, searchResult.description || '', searchResult.genres || []);
-
-        await pool.query(
-            'UPDATE games SET image = $1, description = $2, trailer = $3, category = $4 WHERE id = $5',
-            [finalImage, searchResult.description, searchResult.trailer, detectedCategory, id]
-        );
+        const image = newImage || game.image;
+        await pool.query('UPDATE games SET image = $1, description = $2, trailer = $3 WHERE id = $4', [image, description, trailer, id]);
 
         res.json({
-            success: true,
-            image: finalImage,
-            description: searchResult.description,
-            trailer: searchResult.trailer,
-            category: detectedCategory,
-            source: searchResult.source
+            success: true, imageUpdated: Boolean(newImage), image, description, trailer,
+            category: game.category, source: searchResult.source
         });
     } catch (error) {
         console.error('Refresh image error:', error);
@@ -1688,27 +1697,17 @@ router.post('/refresh-specific/:id', verifyToken, async (req, res) => {
         const searchQuery = game.name || game.name_ar;
         const searchResult = await searchGameImage(searchQuery, game.category);
 
-        let finalImage = game.image;
-        let finalTrailer = game.trailer;
+        const newImage = type === 'images' ? await storeFoundImage(id, searchResult.image) : null;
+        const newTrailer = type === 'trailers' ? searchResult.trailer : '';
 
-        if (type === 'images' && searchResult.image && !searchResult.image.includes('placehold.co')) {
-            const dbImagePath = await downloadAndStoreImage(id, searchResult.image);
-            if (dbImagePath) finalImage = dbImagePath;
-        }
-
-        if (type === 'trailers' && searchResult.trailer) {
-            finalTrailer = searchResult.trailer;
-        }
-
-        // التصنيف التلقائي
-        const detectedCategory = autoClassifyGame(game.name, game.name_ar, searchResult.description || '', searchResult.genres || []);
+        if (!newImage && !newTrailer) return res.status(404).json({ error: 'ما لكينا نتيجة' });
 
         await pool.query(
-            'UPDATE games SET image = $1, trailer = $2, category = $3 WHERE id = $4',
-            [finalImage, finalTrailer || '', detectedCategory, id]
+            'UPDATE games SET image = COALESCE($1, image), trailer = COALESCE(NULLIF($2, \'\'), trailer) WHERE id = $3',
+            [newImage, newTrailer || '', id]
         );
 
-        res.json({ success: true, category: detectedCategory });
+        res.json({ success: true });
     } catch (error) {
         console.error(`Refresh specific error for ID ${req.params.id}:`, error);
         res.status(500).json({ error: 'Failed to refresh game' });
@@ -1716,3 +1715,4 @@ router.post('/refresh-specific/:id', verifyToken, async (req, res) => {
 });
 
 module.exports = router;
+module.exports.detectArabicGame = detectArabicGame;

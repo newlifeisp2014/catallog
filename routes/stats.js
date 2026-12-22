@@ -10,7 +10,7 @@ router.get('/', verifyToken, async (req, res) => {
         const completedResult = await pool.query("SELECT COUNT(*) FROM orders WHERE status = 'delivered'");
         const confirmedResult = await pool.query("SELECT COUNT(*) FROM orders WHERE status = 'confirmed'");
         const totalOrdersResult = await pool.query("SELECT COUNT(*) FROM orders");
-        const revenueResult = await pool.query('SELECT COALESCE(SUM(total_price), 0) as total FROM orders WHERE status != \'cancelled\'');
+        const revenueResult = await pool.query('SELECT COALESCE(SUM(GREATEST(total_price - COALESCE(discount, 0), 0)), 0) as total FROM orders WHERE status != \'cancelled\'');
         const gamesResult = await pool.query('SELECT COUNT(*) FROM games');
 
         // الألعاب الأكثر طلباً في المحل

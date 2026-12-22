@@ -1,11 +1,13 @@
 const express = require('express');
-const jwt = require('jsonwebtoken');
 const https = require('https');
 const pool = require('../db');
 const verifyToken = require('../middleware/auth');
+const { isAdminRequest } = verifyToken;
+const {
+    clientIp, createLimiter, toLatinDigits, normalizePhone, cleanText,
+    parseSizeToGB, gameKey, bundleDiscount, newOrderId
+} = require('../lib/helpers');
 const router = express.Router();
-
-const JWT_SECRET = process.env.JWT_SECRET || 'fallback_secret_key_123';
 
 // ─── Helper: Load Store & Telegram Settings from DB ───
 async function getStoreSettings() {
@@ -91,16 +93,7 @@ async function sendTelegramOrderAlert(order, eventType = 'new') {
             const hd = g.hardDrive || g.hard_drive || '1';
             if (!byDrive[hd]) byDrive[hd] = [];
             byDrive[hd].push(g);
-            const m = String(g.size || '').match(/([\d.]+)/);
-            if (m) {
-                let val = parseFloat(m[1]);
-                if (Number.isFinite(val)) {
-                    const low = String(g.size).toLowerCase();
-                    if (low.includes('tb') || low.includes('ت')) val *= 1024;
-                    else if (low.includes('mb') || low.includes('م')) val /= 1024;
-                    totalGB += val;
-                }
-            }
+            totalGB += parseSizeToGB(g.size);
         });
 
         const sortedDrives = Object.keys(byDrive).sort((a, b) => Number(a) - Number(b));
@@ -137,56 +130,45 @@ async function sendTelegramOrderAlert(order, eventType = 'new') {
     }
 }
 
-// ─── Helper: Validate Games Prices & Info from DB ───
-async function validateAndEnrichGames(clientOrPool, rawGames) {
-    if (!Array.isArray(rawGames) || rawGames.length === 0) return [];
-    const ids = rawGames.map(g => g.id).filter(Boolean);
-    const dbMap = new Map();
+// ─── Helper: جلب الألعاب وأسعارها من قاعدة البيانات فقط ───
+// الألعاب الموجودة أصلاً بالطلب (keep) تبقى بسعرها وقت الطلب حتى لو انحذفت أو انخفت لاحقاً
+async function resolveGames(client, rawGames, keep = []) {
+    const list = rawGames.slice(0, 500).filter(g => g && typeof g === 'object');
+    const ids = list.map(g => g.id).filter(id => typeof id === 'string' && id);
+    const dbRes = await client.query(
+        'SELECT id, name, name_ar, price, size, hard_drive, image, available FROM games WHERE id = ANY($1)',
+        [ids]
+    );
+    const dbMap = new Map(dbRes.rows.map(r => [r.id, r]));
+    const keepMap = new Map(keep.map(g => [gameKey(g), g]));
+    const seen = new Set();
+    const games = [];
+    const rejected = [];
 
-    if (ids.length > 0) {
-        const dbRes = await clientOrPool.query(
-            'SELECT id, name, name_ar, price, size, hard_drive, image FROM games WHERE id = ANY($1)',
-            [ids]
-        );
-        dbRes.rows.forEach(r => dbMap.set(r.id, r));
-    }
+    for (const item of list) {
+        const key = gameKey(item);
+        if (seen.has(key)) continue;
+        seen.add(key);
 
-    // Remove duplicate game IDs in the same order
-    const seenIds = new Set();
-    const enriched = [];
-
-    for (const item of rawGames) {
-        const key = item.id || item.name;
-        if (key && seenIds.has(key)) continue;
-        if (key) seenIds.add(key);
-
-        const dbGame = item.id ? dbMap.get(item.id) : null;
-        if (dbGame) {
-            enriched.push({
-                id: dbGame.id,
-                name: dbGame.name,
-                name_ar: dbGame.name_ar || dbGame.name,
-                nameAr: dbGame.name_ar || dbGame.name,
-                price: parseFloat(dbGame.price) || 0,
-                size: dbGame.size || item.size || '',
-                hardDrive: dbGame.hard_drive || item.hardDrive || item.hard_drive || '1',
-                image: dbGame.image || item.image || ''
+        const db = dbMap.get(item.id);
+        if (keepMap.has(key)) {
+            games.push(keepMap.get(key));
+        } else if (db && db.available !== false) {
+            games.push({
+                id: db.id,
+                name: db.name,
+                name_ar: db.name_ar || db.name,
+                nameAr: db.name_ar || db.name,
+                price: parseFloat(db.price) || 0,
+                size: db.size || '',
+                hardDrive: db.hard_drive || '1',
+                image: db.image || ''
             });
         } else {
-            enriched.push({
-                id: item.id || '',
-                name: item.name || '',
-                name_ar: item.name_ar || item.nameAr || item.name || '',
-                nameAr: item.nameAr || item.name_ar || item.name || '',
-                price: Math.max(0, parseFloat(item.price) || 0),
-                size: item.size || '',
-                hardDrive: item.hardDrive || item.hard_drive || '1',
-                image: item.image || ''
-            });
+            rejected.push(key);
         }
     }
-
-    return enriched;
+    return { games, rejected };
 }
 
 // ─── Public Store Offer & Bundle Config ───
@@ -204,15 +186,19 @@ router.get('/settings/public', async (req, res) => {
 });
 
 // ─── Verify Promo Code (Public) ───
+const promoLimit = createLimiter(20, 10 * 60 * 1000);
 router.post('/settings/verify-promo', async (req, res) => {
     try {
-        const { code } = req.body;
+        const ip = clientIp(req);
+        if (promoLimit.blocked(ip)) return res.status(429).json({ valid: false, message: 'محاولات كثيرة، حاول بعد قليل' });
+        const code = String((req.body || {}).code || '');
         if (!code) return res.status(400).json({ valid: false, message: 'يرجى إدخال كود الخصم' });
         const s = await getStoreSettings();
         if (s.promo_code && s.promo_code.trim().toLowerCase() === code.trim().toLowerCase()) {
             const discount = parseInt(s.promo_discount) || 0;
             return res.json({ valid: true, discount, code: s.promo_code.trim() });
         }
+        promoLimit.hit(ip);
         return res.status(400).json({ valid: false, message: 'كود الخصم غير صالح أو منتهي الصلاحية' });
     } catch (e) {
         res.status(500).json({ valid: false, message: 'خطأ في التحقق من الكود' });
@@ -283,54 +269,95 @@ router.post('/settings/test-telegram', verifyToken, async (req, res) => {
     }
 });
 
-// Get orders (Public if phone query parameter provided, Admin JWT verified if fetching all)
+// ─── أدوات الطلبات ───
+const lookupLimit = createLimiter(120, 10 * 60 * 1000);  // بحث عن طلبات / IP
+const guessLimit  = createLimiter(40, 15 * 60 * 1000);   // أرقام طلبات غلط / هاتف
+const createLimit = createLimiter(60, 10 * 60 * 1000);   // طلبات جديدة / IP
+const STATUSES = ['pending', 'confirmed', 'delivered', 'cancelled'];
+
+// آخر 10 أرقام من الهاتف مهما كانت الصيغة القديمة (07 / +964 / أرقام عربية)
+const PHONE_TAIL_SQL = `right(regexp_replace(translate(customer_phone, '٠١٢٣٤٥٦٧٨٩', '0123456789'), '[^0-9]', '', 'g'), 10)`;
+
+const parseJson = v => (typeof v === 'string' ? JSON.parse(v) : v) || [];
+
+function mapOrder(row) {
+    return {
+        orderId: row.order_id,
+        customerName: row.customer_name,
+        customerPhone: row.customer_phone,
+        customerAddress: row.customer_address || '',
+        notes: row.notes,
+        games: parseJson(row.games),
+        totalPrice: parseFloat(row.total_price),
+        status: row.status,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        completedGames: row.completed_games || [],
+        cancelledGames: row.cancelled_games || [],
+        adminNotes: row.admin_notes || '',
+        discount: row.discount || 0,
+        verified: true
+    };
+}
+
+// نسخة بدون معلومات شخصية: لمن يعرف رقم الهاتف فقط
+function maskOrder(o) {
+    return {
+        ...o,
+        orderId: '',
+        customerName: '',
+        customerPhone: '',
+        customerAddress: '',
+        notes: '',
+        adminNotes: '',
+        verified: false
+    };
+}
+
+// عدد ألعاب العرض المطبق على الطلب. الطلبات القديمة ما بيها هذا الحقل فنستنتجه
+function orderBundleN(row, activeGames, settings) {
+    if (row.bundle_every_n !== null && row.bundle_every_n !== undefined) return row.bundle_every_n;
+    const n = settings.bundle_enabled === 'true' ? (parseInt(settings.bundle_every_n) || 0) : 0;
+    return bundleDiscount(activeGames, n) <= (row.discount || 0) ? n : 0;
+}
+
+const activeOf = (games, cancelled) => {
+    const ids = new Set(cancelled.map(c => c.id));
+    return games.filter(g => !ids.has(gameKey(g)));
+};
+
+// Get orders: الأدمن يشوف الكل، والزبون يبحث برقم هاتفه
 router.get('/', async (req, res) => {
     try {
-        const { phone } = req.query;
+        const phoneQuery = typeof req.query.phone === 'string' ? req.query.phone.trim() : '';
 
-        let queryStr = 'SELECT * FROM orders';
-        let params = [];
-
-        if (phone && phone.trim() !== '') {
-            queryStr += ' WHERE customer_phone = $1 ORDER BY created_at DESC';
-            params.push(phone.trim());
-        } else {
-            // Require and verify Admin JWT Token if requesting all orders without phone filter
-            const authHeader = req.headers['authorization'];
-            const tokenPart = authHeader && authHeader.split(' ')[1];
-            if (!tokenPart) {
-                return res.status(403).json({ error: 'Access denied. Phone number or Admin Token required.' });
-            }
-            try {
-                jwt.verify(tokenPart, JWT_SECRET);
-            } catch (err) {
-                return res.status(401).json({ error: 'Invalid or expired Admin Token.' });
-            }
-            queryStr += ' ORDER BY created_at DESC';
+        if (!phoneQuery) {
+            if (!isAdminRequest(req)) return res.status(401).json({ error: 'يرجى تسجيل دخول المشرف' });
+            const all = await pool.query('SELECT * FROM orders ORDER BY created_at DESC');
+            return res.json({ data: all.rows.map(mapOrder) });
         }
 
-        const result = await pool.query(queryStr, params);
+        const ip = clientIp(req);
+        if (lookupLimit.blocked(ip)) return res.status(429).json({ error: 'محاولات كثيرة، حاول بعد قليل' });
+        lookupLimit.hit(ip);
 
-        // Transform to match panel format
-        const orders = result.rows.map(row => ({
-            orderId: row.order_id,
-            customerName: row.customer_name,
-            customerPhone: row.customer_phone,
-            customerAddress: row.customer_address || '',
-            notes: row.notes,
-            games: typeof row.games === 'string' ? JSON.parse(row.games) : row.games,
-            totalPrice: parseFloat(row.total_price),
-            status: row.status,
-            createdAt: row.created_at,
-            updatedAt: row.updated_at,
-            completedGames: row.completed_games || [],
-            cancelledGames: row.cancelled_games || [],
-            adminNotes: row.admin_notes || '',
-            discount: row.discount || 0,
-            pointsAwarded: row.points_awarded || false
-        }));
+        const phone = normalizePhone(phoneQuery);
+        if (!phone) return res.json({ data: [] });
 
-        res.json({ data: orders });
+        const result = await pool.query(
+            `SELECT * FROM orders WHERE ${PHONE_TAIL_SQL} = $1 ORDER BY created_at DESC`,
+            [phone.slice(1)]
+        );
+        const orders = result.rows.map(mapOrder);
+        if (isAdminRequest(req)) return res.json({ data: orders });
+
+        // أرقام الطلبات التي يعرفها جهاز الزبون هي إثبات الملكية
+        const known = [...new Set(String(req.headers['x-order-ids'] || '').split(',').map(s => s.trim()).filter(Boolean))].slice(0, 30);
+        const mine = new Set(guessLimit.blocked(phone) ? [] : known);
+        const wrong = known.filter(id => !orders.some(o => o.orderId === id)).length;
+        if (wrong) guessLimit.hit(phone, wrong);
+
+        res.json({ data: orders.map(o => mine.has(o.orderId) ? { ...o, adminNotes: '' } : maskOrder(o)) });
     } catch (error) {
         console.error('Error fetching orders:', error);
         res.status(500).json({ error: 'Database error' });
@@ -340,18 +367,19 @@ router.get('/', async (req, res) => {
 // Get orders statistics (Admin)
 router.get('/stats/overview', verifyToken, async (req, res) => {
     try {
-        const totalResult = await pool.query('SELECT COUNT(*) FROM orders');
-        const pendingResult = await pool.query("SELECT COUNT(*) FROM orders WHERE status = 'pending'");
-        const confirmedResult = await pool.query("SELECT COUNT(*) FROM orders WHERE status = 'confirmed'");
-        const deliveredResult = await pool.query("SELECT COUNT(*) FROM orders WHERE status = 'delivered'");
-        const revenueResult = await pool.query("SELECT COALESCE(SUM(total_price - COALESCE(discount, 0)), 0) FROM orders WHERE status != 'cancelled'");
-
+        const r = (await pool.query(`
+            SELECT COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE status = 'pending') AS pending,
+                   COUNT(*) FILTER (WHERE status = 'confirmed') AS confirmed,
+                   COUNT(*) FILTER (WHERE status = 'delivered') AS delivered,
+                   COALESCE(SUM(GREATEST(total_price - COALESCE(discount, 0), 0)) FILTER (WHERE status != 'cancelled'), 0) AS revenue
+            FROM orders`)).rows[0];
         res.json({
-            total: parseInt(totalResult.rows[0].count),
-            pending: parseInt(pendingResult.rows[0].count),
-            confirmed: parseInt(confirmedResult.rows[0].count),
-            delivered: parseInt(deliveredResult.rows[0].count),
-            revenue: parseFloat(revenueResult.rows[0].coalesce)
+            total: parseInt(r.total),
+            pending: parseInt(r.pending),
+            confirmed: parseInt(r.confirmed),
+            delivered: parseInt(r.delivered),
+            revenue: parseFloat(r.revenue)
         });
     } catch (error) {
         console.error('Error fetching stats:', error);
@@ -359,36 +387,12 @@ router.get('/stats/overview', verifyToken, async (req, res) => {
     }
 });
 
-// Get single order
-router.get('/:id', async (req, res) => {
+// Get single order (Admin)
+router.get('/:id', verifyToken, async (req, res) => {
     try {
-        const { id } = req.params;
-        const result = await pool.query('SELECT * FROM orders WHERE order_id = $1', [id]);
-
-        if (result.rows.length === 0) {
-            return res.status(404).json({ error: 'Order not found' });
-        }
-
-        const row = result.rows[0];
-        const order = {
-            orderId: row.order_id,
-            customerName: row.customer_name,
-            customerPhone: row.customer_phone,
-            customerAddress: row.customer_address || '',
-            notes: row.notes,
-            games: typeof row.games === 'string' ? JSON.parse(row.games) : row.games,
-            totalPrice: parseFloat(row.total_price),
-            status: row.status,
-            createdAt: row.created_at,
-            updatedAt: row.updated_at,
-            completedGames: row.completed_games || [],
-            cancelledGames: row.cancelled_games || [],
-            adminNotes: row.admin_notes || '',
-            discount: row.discount || 0,
-            pointsAwarded: row.points_awarded || false
-        };
-
-        res.json(order);
+        const result = await pool.query('SELECT * FROM orders WHERE order_id = $1', [req.params.id]);
+        if (result.rows.length === 0) return res.status(404).json({ error: 'Order not found' });
+        res.json(mapOrder(result.rows[0]));
     } catch (error) {
         console.error('Error fetching order:', error);
         res.status(500).json({ error: 'Database error' });
@@ -398,15 +402,23 @@ router.get('/:id', async (req, res) => {
 // Create new order (Customer)
 router.post('/', async (req, res) => {
     try {
-        const { customer_name, customer_phone, customer_address, notes, games, promo_code } = req.body;
+        const body = req.body || {};
+        const { games } = body;
+        const cleanName = cleanText(body.customer_name, 100);
+        const notes = cleanText(body.notes, 500);
+        const address = cleanText(body.customer_address, 300);
+        const promo = String(body.promo_code || '').trim().toLowerCase();
 
-        if (!customer_name || !customer_phone || !games || !Array.isArray(games) || games.length === 0) {
+        if (!cleanName || !Array.isArray(games) || games.length === 0) {
             return res.status(400).json({ error: 'يرجى إدخال الاسم ورقم الهاتف واختيار لعبة واحدة على الأقل' });
         }
+        const cleanPhone = normalizePhone(body.customer_phone);
+        if (!cleanPhone) {
+            return res.status(400).json({ error: 'رقم الهاتف غير صحيح، اكتبه بهذا الشكل: 07xxxxxxxxx' });
+        }
 
-        const cleanPhone = customer_phone.trim();
-        const cleanName = customer_name.trim();
-        const orderId = 'ORD-' + Date.now().toString().slice(-6);
+        const ip = clientIp(req);
+        if (createLimit.blocked(ip)) return res.status(429).json({ error: 'طلبات كثيرة، حاول بعد قليل' });
 
         const settings = await getStoreSettings();
         const client = await pool.connect();
@@ -414,65 +426,57 @@ router.post('/', async (req, res) => {
         try {
             await client.query('BEGIN');
 
-            // 1. Validate & enrich games from DB so prices cannot be manipulated
-            const validatedGames = await validateAndEnrichGames(client, games);
-            const subtotalPrice = validatedGames.reduce((sum, g) => sum + (parseFloat(g.price) || 0), 0);
+            const { games: validatedGames, rejected } = await resolveGames(client, games);
+            if (rejected.length > 0) {
+                await client.query('ROLLBACK');
+                return res.status(409).json({
+                    code: 'CATALOG_CHANGED',
+                    error: 'بعض الألعاب بالسلة ما عادت متوفرة، حدّثنا السلة. راجعها وأرسل الطلب مرة ثانية'
+                });
+            }
+            const subtotalPrice = validatedGames.reduce((sum, g) => sum + g.price, 0);
 
-            // 2. Calculate automatic bundle discount if enabled (e.g. every Nth game is free)
-            let bundleDiscount = 0;
-            const bundleEveryN = parseInt(settings.bundle_every_n) || 0;
-            if (settings.bundle_enabled === 'true' && bundleEveryN >= 2 && validatedGames.length >= bundleEveryN) {
-                const freeCount = Math.floor(validatedGames.length / bundleEveryN);
-                const sortedPrices = validatedGames.map(g => parseFloat(g.price) || 0).sort((a, b) => a - b);
-                for (let i = 0; i < freeCount; i++) {
-                    bundleDiscount += sortedPrices[i] || 0;
-                }
+            // إذا الزبون شاف سعر قديم نوقف الطلب بدل ما ينحسب عليه سعر ثاني
+            if (body.total_price !== undefined && Math.abs(Number(body.total_price) - subtotalPrice) > 0.5) {
+                await client.query('ROLLBACK');
+                return res.status(409).json({
+                    code: 'CATALOG_CHANGED',
+                    error: 'أسعار بعض الألعاب تغيرت، حدّثنا السلة. راجع المجموع وأرسل الطلب مرة ثانية'
+                });
             }
 
-            // 3. Calculate promo code discount if provided
-            let promoDiscount = 0;
-            if (promo_code && settings.promo_code && promo_code.trim().toLowerCase() === settings.promo_code.trim().toLowerCase()) {
-                promoDiscount = Math.max(0, parseInt(settings.promo_discount) || 0);
-            }
+            const bundleN = settings.bundle_enabled === 'true' ? (parseInt(settings.bundle_every_n) || 0) : 0;
+            const bundle = bundleDiscount(validatedGames, bundleN);
+            const promoDiscount = promo && settings.promo_code && promo === settings.promo_code.trim().toLowerCase()
+                ? Math.max(0, parseInt(settings.promo_discount) || 0)
+                : 0;
+            const totalDiscount = Math.round(Math.min(subtotalPrice, bundle + promoDiscount));
 
-            // 4. Insert or update customer record
-            const custRes = await client.query('SELECT phone FROM customers WHERE phone = $1 FOR UPDATE', [cleanPhone]);
-            if (custRes.rows.length === 0) {
-                await client.query('INSERT INTO customers (phone, name) VALUES ($1, $2)', [cleanPhone, cleanName]);
-            } else {
-                await client.query('UPDATE customers SET name = $1 WHERE phone = $2', [cleanName, cleanPhone]);
-            }
-
-            const totalDiscount = Math.min(subtotalPrice, bundleDiscount + promoDiscount);
-
-            // 5. Create order
             await client.query(
-                `INSERT INTO orders (order_id, customer_name, customer_phone, customer_address, notes, games, total_price, discount, status, created_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())`,
-                [
-                    orderId,
-                    cleanName,
-                    cleanPhone,
-                    customer_address || '',
-                    notes || '',
-                    JSON.stringify(validatedGames),
-                    subtotalPrice,
-                    totalDiscount,
-                    'pending'
-                ]
+                'INSERT INTO customers (phone, name) VALUES ($1, $2) ON CONFLICT (phone) DO UPDATE SET name = EXCLUDED.name',
+                [cleanPhone, cleanName]
             );
 
-            await client.query('COMMIT');
+            // رقم عشوائي، وإذا صادف متكرر نجرب غيره
+            let orderId = null;
+            for (let i = 0; i < 6 && !orderId; i++) {
+                const candidate = newOrderId();
+                const ins = await client.query(
+                    `INSERT INTO orders (order_id, customer_name, customer_phone, customer_address, notes, games, total_price, discount, bundle_every_n, status, created_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', NOW())
+                     ON CONFLICT (order_id) DO NOTHING`,
+                    [candidate, cleanName, cleanPhone, address, notes, JSON.stringify(validatedGames), subtotalPrice, totalDiscount, bundleN]
+                );
+                if (ins.rowCount === 1) orderId = candidate;
+            }
+            if (!orderId) throw new Error('Could not allocate order id');
 
-            // Trigger non-blocking Telegram notification
+            await client.query('COMMIT');
+            createLimit.hit(ip);
+
             sendTelegramOrderAlert({
-                orderId,
-                customerName: cleanName,
-                customerPhone: cleanPhone,
-                notes: notes || '',
-                games: validatedGames,
-                totalPrice: subtotalPrice,
-                discount: totalDiscount
+                orderId, customerName: cleanName, customerPhone: cleanPhone, notes,
+                games: validatedGames, totalPrice: subtotalPrice, discount: totalDiscount
             }, 'new');
 
             res.json({
@@ -484,221 +488,227 @@ router.post('/', async (req, res) => {
                 message: 'Order created successfully'
             });
         } catch (err) {
-            await client.query('ROLLBACK');
+            await client.query('ROLLBACK').catch(() => {});
             throw err;
         } finally {
             client.release();
         }
     } catch (error) {
         console.error('Error creating order:', error);
-        res.status(500).json({ error: 'Database error: ' + error.message });
+        res.status(500).json({ error: 'حدث خطأ في السيرفر، حاول مرة ثانية' });
     }
 });
 
-// Helper for order update logic
+// إلغاء/إرجاع لعبة داخل الطلب مع تعديل المبلغ.
+// deducted = المبلغ الذي انخصم فعلاً، حتى التراجع يرجّع نفس المبلغ (الطلبات القديمة ما انخصم منها شي)
+function applyCancelledGames(row, incoming, settings) {
+    const games = parseJson(row.games);
+    const before = row.cancelled_games || [];
+    const byId = new Map(before.map(c => [c.id, c]));
+    let total = parseFloat(row.total_price) || 0;
+    const after = [];
+
+    for (const item of incoming) {
+        const id = item && item.id;
+        if (after.some(c => c.id === id)) continue;
+        if (byId.has(id)) { after.push(byId.get(id)); continue; }
+        const game = games.find(g => gameKey(g) === id);
+        if (!game) continue;
+        const deducted = Math.min(total, parseFloat(game.price) || 0);
+        total -= deducted;
+        after.push({ id, reason: cleanText(item.reason, 200) || 'بدون سبب', deducted });
+    }
+    for (const c of before) {
+        if (!after.some(a => a.id === c.id)) total += parseFloat(c.deducted) || 0;
+    }
+
+    // الألعاب الملغاة سابقاً بدون خصم تبقى محسوبة مثل ما كانت
+    const counted = list => activeOf(games, list.filter(c => c.deducted !== undefined));
+    const n = orderBundleN(row, counted(before), settings);
+    const other = Math.max(0, (row.discount || 0) - bundleDiscount(counted(before), n));
+    const discount = Math.round(Math.min(total, other + bundleDiscount(counted(after), n)));
+    return { cancelled: after, total, discount, bundleN: n };
+}
+
 async function updateOrderLogic(id, updateData, res) {
+    const client = await pool.connect();
     try {
-        const checkResult = await pool.query('SELECT status FROM orders WHERE order_id = $1', [id]);
-        if (checkResult.rows.length === 0) {
+        await client.query('BEGIN');
+        const found = await client.query('SELECT * FROM orders WHERE order_id = $1 FOR UPDATE', [id]);
+        if (found.rows.length === 0) {
+            await client.query('ROLLBACK');
             return res.status(404).json({ error: 'Order not found' });
         }
+        const row = found.rows[0];
+        const set = {};
+        const money = v => Math.max(0, Number(v) || 0);
 
-        const fields = [];
-        const values = [];
-        let paramIndex = 1;
-
-        if (updateData.customerName !== undefined) {
-            fields.push(`customer_name = $${paramIndex++}`);
-            values.push(updateData.customerName);
-        }
+        if (updateData.customerName !== undefined) set.customer_name = cleanText(updateData.customerName, 100) || row.customer_name;
         if (updateData.customerPhone !== undefined) {
-            fields.push(`customer_phone = $${paramIndex++}`);
-            values.push(updateData.customerPhone);
+            set.customer_phone = normalizePhone(updateData.customerPhone) || cleanText(updateData.customerPhone, 50) || row.customer_phone;
         }
-        if (updateData.notes !== undefined) {
-            fields.push(`notes = $${paramIndex++}`);
-            values.push(updateData.notes);
-        }
-        if (updateData.games !== undefined) {
-            fields.push(`games = $${paramIndex++}`);
-            values.push(JSON.stringify(updateData.games));
-        }
-        if (updateData.totalPrice !== undefined) {
-            fields.push(`total_price = $${paramIndex++}`);
-            values.push(updateData.totalPrice);
-        }
-        if (updateData.discount !== undefined) {
-            fields.push(`discount = $${paramIndex++}`);
-            values.push(updateData.discount);
-        }
+        if (updateData.notes !== undefined) set.notes = cleanText(updateData.notes, 500);
+        if (updateData.adminNotes !== undefined) set.admin_notes = cleanText(updateData.adminNotes, 1000);
         if (updateData.status !== undefined) {
-            fields.push(`status = $${paramIndex++}`);
-            values.push(updateData.status);
+            if (!STATUSES.includes(updateData.status)) {
+                await client.query('ROLLBACK');
+                return res.status(400).json({ error: 'حالة الطلب غير صحيحة' });
+            }
+            set.status = updateData.status;
         }
-        if (updateData.completedGames !== undefined) {
-            fields.push(`completed_games = $${paramIndex++}`);
-            values.push(JSON.stringify(updateData.completedGames));
+        if (updateData.totalPrice !== undefined) set.total_price = money(updateData.totalPrice);
+        if (updateData.discount !== undefined) {
+            set.discount = Math.round(money(updateData.discount));
+            // خصم يدوي جديد: العرض التلقائي ما يغيره بعدين
+            if (set.discount !== (row.discount || 0)) set.bundle_every_n = 0;
         }
-        if (updateData.cancelledGames !== undefined) {
-            fields.push(`cancelled_games = $${paramIndex++}`);
-            values.push(JSON.stringify(updateData.cancelledGames));
-        }
-        if (updateData.adminNotes !== undefined) {
-            fields.push(`admin_notes = $${paramIndex++}`);
-            values.push(updateData.adminNotes);
+        if (Array.isArray(updateData.completedGames)) set.completed_games = JSON.stringify(updateData.completedGames);
+        if (Array.isArray(updateData.cancelledGames)) {
+            const r = applyCancelledGames(row, updateData.cancelledGames, await getStoreSettings());
+            set.cancelled_games = JSON.stringify(r.cancelled);
+            set.total_price = r.total;
+            set.discount = r.discount;
+            set.bundle_every_n = r.bundleN;
         }
 
-        if (fields.length === 0) {
+        const cols = Object.keys(set);
+        if (cols.length === 0) {
+            await client.query('ROLLBACK');
             return res.status(400).json({ error: 'No fields to update' });
         }
-
-        fields.push(`updated_at = NOW()`);
-        values.push(id);
-        const query = `UPDATE orders SET ${fields.join(', ')} WHERE order_id = $${paramIndex} RETURNING *`;
-
-        await pool.query(query, values);
-
-        res.json({ success: true, message: 'Order updated successfully' });
+        const updated = await client.query(
+            `UPDATE orders SET ${cols.map((c, i) => `${c} = $${i + 1}`).join(', ')}, updated_at = NOW()
+             WHERE order_id = $${cols.length + 1} RETURNING *`,
+            [...cols.map(c => set[c]), id]
+        );
+        await client.query('COMMIT');
+        res.json({ success: true, message: 'Order updated successfully', order: mapOrder(updated.rows[0]) });
     } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
         console.error('Error updating order:', error);
         res.status(500).json({ error: 'Database error' });
+    } finally {
+        client.release();
     }
 }
 
 // Update order (Admin protected)
 router.put('/:id', verifyToken, async (req, res) => {
-    await updateOrderLogic(req.params.id, req.body, res);
+    await updateOrderLogic(req.params.id, req.body || {}, res);
 });
 
 // Update order status specifically (Admin protected)
 router.put('/:id/status', verifyToken, async (req, res) => {
-    await updateOrderLogic(req.params.id, { status: req.body.status }, res);
+    await updateOrderLogic(req.params.id, { status: String((req.body || {}).status) }, res);
 });
 
-// ─── تعديل ألعاب الطلب من قِبَل الزبون (مع التحقق من الأسعار من قاعدة البيانات) ───
+// يتأكد أن رقم الطلب والهاتف متطابقين، بدون كشف أيهما الغلط
+async function findCustomerOrder(client, req, res) {
+    const phone = normalizePhone((req.body || {}).phone);
+    const ip = clientIp(req);
+    if (!phone) { res.status(400).json({ error: 'رقم الهاتف غير صحيح' }); return null; }
+    if (guessLimit.blocked(phone) || guessLimit.blocked(ip)) {
+        res.status(429).json({ error: 'محاولات كثيرة، انتظر ربع ساعة وحاول مجدداً' });
+        return null;
+    }
+    const r = await client.query('SELECT * FROM orders WHERE order_id = $1 FOR UPDATE', [req.params.id]);
+    const row = r.rows[0];
+    if (!row || toLatinDigits(row.customer_phone).replace(/\D/g, '').slice(-10) !== phone.slice(1)) {
+        guessLimit.hit(phone);
+        guessLimit.hit(ip);
+        res.status(404).json({ error: 'رقم الطلب غير مطابق لرقم الهاتف' });
+        return null;
+    }
+    return row;
+}
+
+// ─── تعديل ألعاب الطلب من قِبَل الزبون ───
 router.put('/:id/customer-update', async (req, res) => {
+    const client = await pool.connect();
     try {
-        const { id } = req.params;
-        const { phone, games } = req.body;
-
-        if (!phone || !games || !Array.isArray(games)) {
-            return res.status(400).json({ error: 'البيانات ناقصة' });
-        }
-
-        if (games.length === 0) {
+        const { games } = req.body || {};
+        if (!Array.isArray(games) || games.length === 0) {
             return res.status(400).json({ error: 'يجب أن يحتوي الطلب على لعبة واحدة على الأقل' });
         }
 
-        const checkResult = await pool.query(
-            'SELECT status, customer_phone, customer_name, notes, discount FROM orders WHERE order_id = $1',
-            [id]
-        );
-
-        if (checkResult.rows.length === 0) {
-            return res.status(404).json({ error: 'الطلب غير موجود' });
-        }
-
-        const order = checkResult.rows[0];
-
-        if (order.customer_phone !== phone.trim()) {
-            return res.status(403).json({ error: 'رقم الهاتف غير مطابق لصاحب الطلب' });
-        }
-
-        if (order.status !== 'pending') {
+        await client.query('BEGIN');
+        const row = await findCustomerOrder(client, req, res);
+        if (!row) return await client.query('ROLLBACK');
+        if (row.status !== 'pending') {
+            await client.query('ROLLBACK');
             return res.status(400).json({ error: 'لا يمكن تعديل الطلب بعد تأكيده من قِبَل المتجر' });
         }
 
-        // Validate prices from DB
-        const validatedGames = await validateAndEnrichGames(pool, games);
-        const totalPrice = validatedGames.reduce((sum, g) => sum + (parseFloat(g.price) || 0), 0);
-
-        // Recalculate bundle discount if applicable
-        const settings = await getStoreSettings();
-        let newDiscount = order.discount || 0;
-        const bundleEveryN = parseInt(settings.bundle_every_n) || 0;
-        if (settings.bundle_enabled === 'true' && bundleEveryN >= 2) {
-            const freeCount = Math.floor(validatedGames.length / bundleEveryN);
-            const sortedPrices = validatedGames.map(g => parseFloat(g.price) || 0).sort((a, b) => a - b);
-            let bundleDisc = 0;
-            for (let i = 0; i < freeCount; i++) bundleDisc += sortedPrices[i] || 0;
-            newDiscount = Math.min(totalPrice, bundleDisc);
+        const oldGames = parseJson(row.games);
+        const { games: newGames, rejected } = await resolveGames(client, games, oldGames);
+        if (rejected.length > 0 || newGames.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({ error: 'بعض الألعاب المختارة ما عادت متوفرة، احذفها وحاول مجدداً' });
         }
 
-        await pool.query(
-            'UPDATE orders SET games = $1, total_price = $2, discount = $3, updated_at = NOW() WHERE order_id = $4',
-            [JSON.stringify(validatedGames), totalPrice, newDiscount, id]
+        const settings = await getStoreSettings();
+        const oldCancelled = row.cancelled_games || [];
+        const oldActive = activeOf(oldGames, oldCancelled);
+        const cancelled = oldCancelled
+            .filter(c => newGames.some(g => gameKey(g) === c.id))
+            .map(c => ({ ...c, deducted: parseFloat((newGames.find(g => gameKey(g) === c.id) || {}).price) || 0 }));
+        const active = activeOf(newGames, cancelled);
+        const totalPrice = active.reduce((s, g) => s + (parseFloat(g.price) || 0), 0);
+
+        // نحافظ على كود الخصم أو الخصم اليدوي، ونعيد حساب عرض الباقة فقط
+        const n = orderBundleN(row, oldActive, settings);
+        const other = Math.max(0, (row.discount || 0) - bundleDiscount(oldActive, n));
+        const discount = Math.round(Math.min(totalPrice, other + bundleDiscount(active, n)));
+
+        await client.query(
+            `UPDATE orders SET games = $1, total_price = $2, discount = $3, cancelled_games = $4, bundle_every_n = $5, updated_at = NOW()
+             WHERE order_id = $6`,
+            [JSON.stringify(newGames), totalPrice, discount, JSON.stringify(cancelled), n, row.order_id]
         );
+        await client.query('COMMIT');
 
         sendTelegramOrderAlert({
-            orderId: id,
-            customerName: order.customer_name,
-            customerPhone: order.customer_phone,
-            notes: order.notes || '',
-            games: validatedGames,
-            totalPrice,
-            discount: newDiscount
+            orderId: row.order_id, customerName: row.customer_name, customerPhone: row.customer_phone,
+            notes: row.notes || '', games: active, totalPrice, discount
         }, 'edit');
 
-        res.json({ success: true, totalPrice, discount: newDiscount, message: 'تم تعديل طلبك بنجاح' });
+        res.json({ success: true, totalPrice, discount, message: 'تم تعديل طلبك بنجاح' });
     } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
         console.error('Error updating order by customer:', error);
         res.status(500).json({ error: 'حدث خطأ في السيرفر' });
+    } finally {
+        client.release();
     }
 });
 
-// Cancel order (Customer with phone verification or Admin)
+// Cancel order (Customer: phone + order number)
 router.post('/:id/cancel', async (req, res) => {
+    const client = await pool.connect();
     try {
-        const { id } = req.params;
-        const { phone } = req.body || {};
-
-        const checkResult = await pool.query(
-            'SELECT status, customer_phone FROM orders WHERE order_id = $1',
-            [id]
-        );
-        if (checkResult.rows.length === 0) {
-            return res.status(404).json({ error: 'الطلب غير موجود' });
-        }
-
-        const order = checkResult.rows[0];
-
-        // Verify ownership by phone OR valid Admin JWT
-        let isAuthorized = false;
-        if (phone && phone.trim() === order.customer_phone) {
-            isAuthorized = true;
-        } else if (req.headers['authorization']) {
-            const tokenPart = req.headers['authorization'].split(' ')[1];
-            try {
-                jwt.verify(tokenPart, JWT_SECRET);
-                isAuthorized = true;
-            } catch {}
-        }
-
-        if (!isAuthorized) {
-            return res.status(403).json({ error: 'غير مصرح لك بإلغاء هذا الطلب' });
-        }
-
-        if (order.status !== 'pending') {
+        await client.query('BEGIN');
+        const row = await findCustomerOrder(client, req, res);
+        if (!row) return await client.query('ROLLBACK');
+        if (row.status !== 'pending') {
+            await client.query('ROLLBACK');
             return res.status(400).json({ error: 'لا يمكن إلغاء الطلب بعد تأكيده' });
         }
-
-        await pool.query(
-            "UPDATE orders SET status = 'cancelled', updated_at = NOW() WHERE order_id = $1",
-            [id]
-        );
-
+        await client.query("UPDATE orders SET status = 'cancelled', updated_at = NOW() WHERE order_id = $1", [row.order_id]);
+        await client.query('COMMIT');
         res.json({ success: true, message: 'تم إلغاء الطلب بنجاح' });
     } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
         console.error('Error cancelling order:', error);
         res.status(500).json({ error: 'Database error' });
+    } finally {
+        client.release();
     }
 });
 
 // Delete order (Admin only)
 router.delete('/:id', verifyToken, async (req, res) => {
     try {
-        const { id } = req.params;
-        await pool.query('DELETE FROM orders WHERE order_id = $1', [id]);
+        await pool.query('DELETE FROM orders WHERE order_id = $1', [req.params.id]);
         res.json({ success: true });
     } catch (error) {
         console.error('Error deleting order:', error);

@@ -69,6 +69,7 @@ async function initTables() {
             ADD COLUMN IF NOT EXISTS cancelled_games JSONB DEFAULT '[]',
             ADD COLUMN IF NOT EXISTS admin_notes TEXT DEFAULT '',
             ADD COLUMN IF NOT EXISTS points_awarded BOOLEAN DEFAULT false,
+            ADD COLUMN IF NOT EXISTS bundle_every_n INTEGER,
             ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
         `).catch(err => console.log('Orders column add error:', err.message));
 
@@ -124,6 +125,9 @@ async function initTables() {
     }
 }
 
-initTables();
+pool.on('error', err => console.error('Idle database client error:', err.message));
+
+// السيرفر ينتظر هذي قبل ما يضيف الألعاب الافتراضية
+pool.ready = initTables();
 
 module.exports = pool;

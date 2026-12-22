@@ -2,6 +2,13 @@
    NewLife — admin.js  (Admin dashboard)
    ============================================================ */
 
+// ── حماية: أي نص جاي من الزبون أو قاعدة البيانات ينعرض كنص وليس ككود ──
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"'`]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c]));
+}
+// قيمة آمنة داخل onclick="fn(...)"
+const jsArg = v => esc(JSON.stringify(String(v ?? '')));
+
 // ── Auth ──────────────────────────────────────────────────────
 let token = localStorage.getItem('nl_admin_token');
 if (!token) window.location.href = '/login.html';
@@ -15,16 +22,16 @@ let orderFilter  = 'all';
 
 // ── حساب مجموع الأحجام ───────────────────────────────────
 function parseSizeToGB(sizeStr) {
-  if (!sizeStr) return 0;
-  const s = sizeStr.toString().trim();
-  const numMatch = s.match(/([\d.]+)/);
-  if (!numMatch) return 0;
-  const num = parseFloat(numMatch[1]);
-  if (!Number.isFinite(num)) return 0;
-  const lower = s.toLowerCase();
-  if (lower.includes('tb') || lower.includes('ت')) return num * 1024;
-  if (lower.includes('mb') || lower.includes('م')) return num / 1024;
-  return num;
+  const s = String(sizeStr || '')
+    .replace(/[٠-٩]/g, d => d.charCodeAt(0) - 0x0660)
+    .replace('٫', '.')
+    .toLowerCase();
+  const m = s.match(/\d+(\.\d+)?/);
+  if (!m) return 0;
+  const n = parseFloat(m[0]);
+  if (/tb|تيرا|تيرة|\d\s*ت\s*$/.test(s)) return n * 1024;
+  if (/mb|مي[جغكق]ا|\d\s*م\s*$/.test(s)) return n / 1024;
+  return n;
 }
 
 function formatTotalSize(games) {
@@ -354,6 +361,7 @@ function renderOrders() {
     const matchSearch = !q ||
       custName.includes(q) ||
       custPhone.includes(q) ||
+      (/^0\d{10}$/.test(q) && custPhone.replace(/\D/g, '').slice(-10) === q.slice(1)) ||
       ordId.includes(q);
     return matchStatus && matchSearch;
   });
@@ -375,15 +383,15 @@ function orderRow(o, showActions) {
   const customerPhone = o.customerPhone || o.customer_phone || '';
   const totalPrice    = parseFloat(o.totalPrice || o.total_price || o.total || 0);
   const discount      = parseFloat(o.discount || 0);
-  const finalPrice    = totalPrice - discount;
+  const finalPrice    = Math.max(0, totalPrice - discount);
   const status        = o.status || 'pending';
   const s             = STATUS_MAP[status] || STATUS_MAP.pending;
   const dateObj       = new Date(o.createdAt || o.created_at || o.date);
   const date          = isNaN(dateObj.getTime()) ? 'اليوم' : dateObj.toLocaleDateString('ar-IQ');
 
   return `<tr>
-    <td class="td-id">#${id}</td>
-    <td class="td-customer"><strong>${customerName}</strong><small>${customerPhone}</small></td>
+    <td class="td-id">#${esc(id)}</td>
+    <td class="td-customer"><strong>${esc(customerName)}</strong><small>${esc(customerPhone)}</small></td>
     <td style="color:var(--clr-text-muted);font-size:0.82rem;">${date}</td>
     <td class="td-amount">
       ${discount > 0 ? `
@@ -396,13 +404,13 @@ function orderRow(o, showActions) {
     <td><span class="badge ${s.cls}">${s.label}</span></td>
     ${showActions ? `<td class="td-actions">
       <div style="display:flex;gap:0.35rem;align-items:center;">
-        <button class="btn btn-ghost btn-sm" onclick="viewOrder('${id}')" title="عرض التفاصيل والتعديل">
+        <button class="btn btn-ghost btn-sm" onclick="viewOrder('${esc(id)}')" title="عرض التفاصيل والتعديل">
           <i class="fas fa-eye"></i>
         </button>
-        <button class="btn btn-sm" style="background:#25D366;color:white;border:none;padding:0.35rem 0.6rem;border-radius:var(--radius-sm);" onclick="sendWhatsAppNotification('${id}')" title="إرسال رسالة واتساب للزبون">
+        <button class="btn btn-sm" style="background:#25D366;color:white;border:none;padding:0.35rem 0.6rem;border-radius:var(--radius-sm);" onclick="sendWhatsAppNotification('${esc(id)}')" title="إرسال رسالة واتساب للزبون">
           <i class="fab fa-whatsapp"></i>
         </button>
-        <button class="btn btn-sm" style="background:rgba(245,158,11,0.15);color:var(--clr-gold);border:1px solid rgba(245,158,11,0.3);padding:0.35rem 0.6rem;border-radius:var(--radius-sm);" onclick="printOrderReceipt('${id}')" title="طباعة وصل الاستلام (فاتورة)">
+        <button class="btn btn-sm" style="background:rgba(245,158,11,0.15);color:var(--clr-gold);border:1px solid rgba(245,158,11,0.3);padding:0.35rem 0.6rem;border-radius:var(--radius-sm);" onclick="printOrderReceipt('${esc(id)}')" title="طباعة وصل الاستلام (فاتورة)">
           <i class="fas fa-print"></i>
         </button>
       </div>
@@ -457,13 +465,13 @@ function viewOrder(id) {
     <div class="order-detail-section">
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <h4>معلومات الزبون</h4>
-        <button class="btn btn-ghost btn-sm" onclick="editOrderModal('${orderId}')" style="color:var(--clr-gold);font-size:0.8rem;">
+        <button class="btn btn-ghost btn-sm" onclick="editOrderModal('${esc(orderId)}')" style="color:var(--clr-gold);font-size:0.8rem;">
           <i class="fas fa-edit"></i> تعديل بيانات الطلب
         </button>
       </div>
       <div style="display:flex;flex-direction:column;gap:0.5rem;font-size:0.9rem;margin-top:0.5rem;">
-        <div><i class="fas fa-user" style="color:var(--clr-primary-light);width:18px;margin-left:6px;"></i><strong>الاسم:</strong> ${customerName}</div>
-        <div><i class="fas fa-phone" style="color:var(--clr-primary-light);width:18px;margin-left:6px;"></i><strong>الهاتف:</strong> ${customerPhone}</div>
+        <div><i class="fas fa-user" style="color:var(--clr-primary-light);width:18px;margin-left:6px;"></i><strong>الاسم:</strong> ${esc(customerName)}</div>
+        <div><i class="fas fa-phone" style="color:var(--clr-primary-light);width:18px;margin-left:6px;"></i><strong>الهاتف:</strong> ${esc(customerPhone)}</div>
         <div style="margin-top:0.25rem;"><strong>الحالة:</strong> <span class="badge ${s.cls}" style="margin-right:0.3rem;">${s.label}</span></div>
       </div>
     </div>
@@ -516,21 +524,21 @@ function viewOrder(id) {
                   <div style="display:flex;align-items:center;justify-content:space-between;">
                     <label style="display:flex;align-items:center;gap:0.6rem;cursor:${isCancelled ? 'not-allowed' : 'pointer'};flex:1;margin:0;opacity:${isCancelled ? '0.6' : '1'}">
                       <input type="checkbox" ${isDone ? 'checked' : ''} ${isCancelled ? 'disabled' : ''}
-                        onchange="toggleGameCompleted('${orderId}', '${gId.replace(/'/g, "\\'")}', this.checked)"
+                        onchange="toggleGameCompleted('${esc(orderId)}', ${jsArg(gId)}, this.checked)"
                         style="width:18px;height:18px;cursor:pointer;accent-color:var(--clr-gold);">
                       <span style="font-size:0.92rem;font-weight:${isDone ? '700' : '500'};color:${isDone ? 'var(--clr-success)' : isCancelled ? 'var(--clr-danger)' : 'var(--clr-text)'};text-decoration:${isDone || isCancelled ? 'line-through' : 'none'};">
-                        ${g.name_ar || g.nameAr || g.name}
+                        ${esc(g.name_ar || g.nameAr || g.name)}
                       </span>
                     </label>
                     <div style="display:flex;align-items:center;gap:0.5rem;">
-                      ${gameSize ? `<span style="font-size:0.72rem;background:rgba(124,58,237,0.15);color:var(--clr-primary-light);border-radius:4px;padding:0.15rem 0.45rem;font-weight:600;"><i class="fas fa-hdd" style="font-size:0.62rem;margin-left:2px;"></i>${gameSize}</span>` : ''}
+                      ${gameSize ? `<span style="font-size:0.72rem;background:rgba(124,58,237,0.15);color:var(--clr-primary-light);border-radius:4px;padding:0.15rem 0.45rem;font-weight:600;"><i class="fas fa-hdd" style="font-size:0.62rem;margin-left:2px;"></i>${esc(gameSize)}</span>` : ''}
                       ${isCancelled ?
-                        `<button class="btn btn-ghost btn-sm" style="color:var(--clr-text-muted);padding:0.2rem 0.4rem;" onclick="toggleGameCancelled('${orderId}', '${gId.replace(/'/g, "\\'")}', true)" title="تراجع عن الإلغاء"><i class="fas fa-undo"></i></button>` :
-                        `<button class="btn btn-ghost btn-sm" style="color:var(--clr-danger);padding:0.2rem 0.4rem;" onclick="toggleGameCancelled('${orderId}', '${gId.replace(/'/g, "\\'")}')" title="إلغاء اللعبة"><i class="fas fa-times"></i></button>`
+                        `<button class="btn btn-ghost btn-sm" style="color:var(--clr-text-muted);padding:0.2rem 0.4rem;" onclick="toggleGameCancelled('${esc(orderId)}', ${jsArg(gId)}, true)" title="تراجع عن الإلغاء"><i class="fas fa-undo"></i></button>` :
+                        `<button class="btn btn-ghost btn-sm" style="color:var(--clr-danger);padding:0.2rem 0.4rem;" onclick="toggleGameCancelled('${esc(orderId)}', ${jsArg(gId)})" title="إلغاء اللعبة"><i class="fas fa-times"></i></button>`
                       }
                     </div>
                   </div>
-                  ${isCancelled ? `<div style="font-size:0.8rem;color:var(--clr-danger);background:rgba(239,68,68,0.1);padding:0.3rem 0.5rem;border-radius:4px;"><i class="fas fa-info-circle"></i> تم الإلغاء: ${cancelObj.reason}</div>` : ''}
+                  ${isCancelled ? `<div style="font-size:0.8rem;color:var(--clr-danger);background:rgba(239,68,68,0.1);padding:0.3rem 0.5rem;border-radius:4px;"><i class="fas fa-info-circle"></i> تم الإلغاء: ${esc(cancelObj.reason)}</div>` : ''}
                 </div>
               `;
             }).join('');
@@ -539,7 +547,7 @@ function viewOrder(id) {
               <div style="background:rgba(255,255,255,0.02); border:1px solid ${allDriveDone ? 'rgba(34,197,94,0.35)' : 'var(--clr-border-light)'}; border-radius:var(--radius-md); padding:0.65rem;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem; padding:0 0.25rem;">
                   <span style="font-size:0.84rem; font-weight:800; color:${allDriveDone ? 'var(--clr-success)' : 'var(--clr-gold)'};">
-                    <i class="fas fa-hdd" style="margin-left:5px;"></i>هارد رقم ${hd} (${driveGames.length} ألعاب)
+                    <i class="fas fa-hdd" style="margin-left:5px;"></i>هارد رقم ${esc(hd)} (${driveGames.length} ألعاب)
                   </span>
                   <span style="font-size:0.75rem; color:var(--clr-text-muted);">${driveDoneCount}/${driveGames.length} منجز</span>
                 </div>
@@ -553,7 +561,7 @@ function viewOrder(id) {
       </div>
 
       ${(() => {
-        const gamesWithSize = (o.games || []).map(g => {
+        const gamesWithSize = (o.games || []).filter(g => !cancelledGames.some(c => c.id === (g.id || g.name || g.nameAr))).map(g => {
           const cg = allGames.find(ag => ag.id === g.id || ag.name === g.name);
           return { ...g, size: g.size || (cg && cg.size) || '' };
         });
@@ -606,13 +614,13 @@ function viewOrder(id) {
         </div>
       ` : ''}
       <div style="font-size:1.35rem;font-weight:800;color:var(--clr-gold);">
-        ${(totalPrice - (o.discount || 0)).toLocaleString()} دينار
+        ${Math.max(0, totalPrice - (o.discount || 0)).toLocaleString()} دينار
       </div>
     </div>
 
     ${o.notes ? `<div class="order-detail-section">
       <h4>الملاحظات</h4>
-      <p style="font-size:0.88rem;color:var(--clr-text-muted);">${o.notes}</p>
+      <p style="font-size:0.88rem;color:var(--clr-text-muted);">${esc(o.notes)}</p>
     </div>` : ''}
     
     <div class="order-detail-section">
@@ -626,31 +634,31 @@ function viewOrder(id) {
   // Actions
   let actions = `<button class="btn btn-ghost" onclick="closeOrderModal()" style="flex:1;min-width:45%;">إغلاق</button>`;
   actions += `
-    <button class="btn" style="background:#25D366;color:white;font-weight:700;flex:1;min-width:45%;" onclick="sendWhatsAppNotification('${orderId}')">
+    <button class="btn" style="background:#25D366;color:white;font-weight:700;flex:1;min-width:45%;" onclick="sendWhatsAppNotification('${esc(orderId)}')">
       <i class="fab fa-whatsapp"></i> إرسال واتساب
     </button>
-    <button class="btn btn-gold" style="flex:1;min-width:45%;font-weight:700;" onclick="printOrderReceipt('${orderId}')" title="طباعة وصل استلام حراري للزبون">
+    <button class="btn btn-gold" style="flex:1;min-width:45%;font-weight:700;" onclick="printOrderReceipt('${esc(orderId)}')" title="طباعة وصل استلام حراري للزبون">
       <i class="fas fa-print"></i> طباعة الوصل (فاتورة)
     </button>`;
 
   if (status === 'pending') {
     actions += `
-      <button class="btn btn-primary" style="flex:1;min-width:45%;" onclick="updateOrderStatus('${orderId}','confirmed')">
+      <button class="btn btn-primary" style="flex:1;min-width:45%;" onclick="updateOrderStatus('${esc(orderId)}','confirmed')">
         <i class="fas fa-check"></i> تأكيد الطلب
       </button>
-      <button class="btn btn-danger" style="flex:1;min-width:45%;" onclick="updateOrderStatus('${orderId}','cancelled')">
+      <button class="btn btn-danger" style="flex:1;min-width:45%;" onclick="updateOrderStatus('${esc(orderId)}','cancelled')">
         <i class="fas fa-times"></i> إلغاء الطلب
       </button>`;
   } else if (status === 'confirmed') {
     actions += `
-      <button class="btn btn-primary" style="flex:1;min-width:100%;" onclick="updateOrderStatus('${orderId}','delivered')">
+      <button class="btn btn-primary" style="flex:1;min-width:100%;" onclick="updateOrderStatus('${esc(orderId)}','delivered')">
         <i class="fas fa-flag-checkered"></i> تم التثبيت والتسليم
       </button>`;
   }
 
   // Delete button always visible to admin
   actions += `
-    <button class="btn btn-danger" onclick="deleteOrder('${orderId}')" title="حذف الطلب نهائياً" style="width:100%;background:rgba(239,68,68,0.2);color:var(--clr-danger);border:1px solid rgba(239,68,68,0.3);">
+    <button class="btn btn-danger" onclick="deleteOrder('${esc(orderId)}')" title="حذف الطلب نهائياً" style="width:100%;background:rgba(239,68,68,0.2);color:var(--clr-danger);border:1px solid rgba(239,68,68,0.3);">
       <i class="fas fa-trash-alt"></i> حذف الطلب نهائياً
     </button>`;
 
@@ -761,9 +769,6 @@ async function toggleGameCancelled(orderId, gameId, undo = false) {
     }
   }
 
-  o.cancelledGames = cancelledGames;
-  o.cancelled_games = cancelledGames;
-
   try {
     const res = await fetch(`/api/orders/${orderId}`, {
       method:  'PUT',
@@ -771,8 +776,11 @@ async function toggleGameCancelled(orderId, gameId, undo = false) {
       body:    JSON.stringify({ cancelledGames })
     });
     if (!res.ok) throw new Error();
+    // السيرفر هو الذي يحسب المبلغ الجديد بعد الإلغاء أو التراجع
+    Object.assign(o, (await res.json()).order);
     
-    showToast(undo ? 'تم التراجع عن إلغاء اللعبة' : 'تم إلغاء اللعبة وحفظ السبب');
+    showToast(undo ? 'تم التراجع عن الإلغاء ورجع مبلغ اللعبة' : 'تم إلغاء اللعبة وانخصم مبلغها من الطلب');
+    if (currentTab === 'orders') renderOrders(); else renderRecentOrders();
     viewOrder(orderId);
   } catch (e) {
     showToast('فشل حفظ حالة الإلغاء', 'error');
@@ -794,11 +802,11 @@ function editOrderModal(id) {
       <h4>تعديل بيانات الطلب</h4>
       <div class="form-group" style="margin-top:1rem;">
         <label>اسم الزبون</label>
-        <input type="text" id="editOrderName" class="form-input" value="${currentName.replace(/"/g, '&quot;')}">
+        <input type="text" id="editOrderName" class="form-input" value="${esc(currentName)}">
       </div>
       <div class="form-group">
         <label>رقم الهاتف</label>
-        <input type="text" id="editOrderPhone" class="form-input" value="${currentPhone.replace(/"/g, '&quot;')}">
+        <input type="text" id="editOrderPhone" class="form-input" value="${esc(currentPhone)}">
       </div>
       <div class="form-group">
         <label>المبلغ الكلي والخصم</label>
@@ -809,7 +817,7 @@ function editOrderModal(id) {
       </div>
       <div class="form-group">
         <label>الملاحظات</label>
-        <textarea id="editOrderNotes" class="form-input" rows="3">${currentNotes}</textarea>
+        <textarea id="editOrderNotes" class="form-input" rows="3">${esc(currentNotes)}</textarea>
       </div>
     </div>
   `;
@@ -817,8 +825,8 @@ function editOrderModal(id) {
   document.getElementById('orderDetailsContent').innerHTML = content;
 
   let actions = `
-    <button class="btn btn-ghost" onclick="viewOrder('${id}')" style="flex:1;">إلغاء التعديل</button>
-    <button class="btn btn-primary" onclick="submitOrderEdit('${id}')" style="flex:1;">
+    <button class="btn btn-ghost" onclick="viewOrder('${esc(id)}')" style="flex:1;">إلغاء التعديل</button>
+    <button class="btn btn-primary" onclick="submitOrderEdit('${esc(id)}')" style="flex:1;">
       <i class="fas fa-save"></i> حفظ التعديلات
     </button>
   `;
@@ -873,8 +881,11 @@ async function updateOrderStatus(id, status) {
     closeOrderModal();
 
     if (status === 'delivered' || status === 'confirmed') {
-      if (confirm('هل تريد إرسال إشعار جاهزية للزبون عبر الواتساب الآن؟')) {
-        sendWhatsAppNotification(id);
+      const question = status === 'delivered'
+        ? 'هل تريد إرسال إشعار جاهزية للزبون عبر الواتساب الآن؟'
+        : 'هل تريد إبلاغ الزبون عبر الواتساب بأن طلبه تأكد؟';
+      if (confirm(question)) {
+        sendWhatsAppNotification(id, status);
       }
     }
 
@@ -895,7 +906,7 @@ function formatWhatsAppPhone(phone) {
   return cleaned;
 }
 
-function sendWhatsAppNotification(orderId) {
+function sendWhatsAppNotification(orderId, newStatus) {
   const o = allOrders.find(x => (x.orderId || x.order_id || x.id) === orderId);
   if (!o) return;
 
@@ -903,20 +914,32 @@ function sendWhatsAppNotification(orderId) {
   const customerPhone = o.customerPhone || o.customer_phone || '';
   const totalPrice    = parseFloat(o.totalPrice || o.total_price || o.total || 0);
   const discount      = parseFloat(o.discount || 0);
-  const finalPrice    = totalPrice - discount;
+  const finalPrice    = Math.max(0, totalPrice - discount);
 
   const phone = formatWhatsAppPhone(customerPhone);
   
   const completedGames = o.completedGames || o.completed_games || [];
   const cancelledGames = o.cancelledGames || o.cancelled_games || [];
   
-  const installedGames = (o.games || []).filter(g => {
-      const gId = g.id || g.name || g.nameAr;
-      return completedGames.includes(gId);
-  }).map(g => `• ${g.name_ar || g.nameAr || g.name}`).join('\n');
-  
-  let text = `أهلاً بك *${customerName}* 👋\n\nتم إكمال تجهيز وتثبيت ألعابك بنجاح في *مكتبة NewLife* 🎮:\n\n${installedGames || 'لم يتم تثبيت أي لعبة.'}\n\n`;
-  
+  const status = newStatus || o.status || 'pending';
+  const cancelledIds = new Set(cancelledGames.map(c => c.id));
+  const activeGames = (o.games || []).filter(g => !cancelledIds.has(g.id || g.name || g.nameAr));
+  const listOf = games => games.map(g => `• ${g.name_ar || g.nameAr || g.name}`).join('\n');
+
+  // الرسالة حسب حالة الطلب
+  let text = `أهلاً بك *${customerName}* 👋\n\n`;
+  if (status === 'delivered') {
+    text += `تم إكمال تجهيز وتثبيت ألعابك بنجاح في *مكتبة NewLife* 🎮:\n\n${listOf(activeGames)}\n\n`;
+  } else if (status === 'confirmed') {
+    const done = activeGames.filter(g => completedGames.includes(g.id || g.name || g.nameAr)).length;
+    text += `تم تأكيد طلبك #${orderId} في *مكتبة NewLife* ✅\n\n${listOf(activeGames)}\n\n`;
+    text += done > 0 ? `جاهز منها ${done} من ${activeGames.length} لحد الآن.\n\n` : '';
+  } else if (status === 'cancelled') {
+    text += `نعتذر، تم إلغاء طلبك #${orderId} في *مكتبة NewLife*.\n\n`;
+  } else {
+    text += `وصلنا طلبك #${orderId} في *مكتبة NewLife* 🎮 وراح نأكده قريباً:\n\n${listOf(activeGames)}\n\n`;
+  }
+
   if (cancelledGames.length > 0) {
       const cancelledText = cancelledGames.map(cg => {
           const gameInfo = (o.games || []).find(g => (g.id || g.name || g.nameAr) === cg.id);
@@ -931,11 +954,13 @@ function sendWhatsAppNotification(orderId) {
       text += `📝 *ملاحظة:* ${customerNotesEl.value.trim()}\n\n`;
   }
 
-  if (discount > 0) {
-      text += `🎁 *تم إضافة خصم خاص لك بقيمة ${discount.toLocaleString()} دينار!*\n`;
+  if (status !== 'cancelled') {
+    if (discount > 0) text += `🎁 *تم إضافة خصم خاص لك بقيمة ${discount.toLocaleString()} دينار!*\n`;
+    text += `💰 المبلغ الكلي المطلوب: *${finalPrice.toLocaleString()} دينار*\n\n`;
   }
-  
-  text += `💰 المبلغ الكلي المطلوب: *${finalPrice.toLocaleString()} دينار*\n\n📌 يمكنك الحضور الآن لاستلام هاردك/جهازك.\nشكراً لتسوقك معنا! ❤️`;
+  if (status === 'delivered') text += '📌 يمكنك الحضور الآن لاستلام هاردك/جهازك.\n';
+  else if (status !== 'cancelled') text += '⏳ راح نبلغك أول ما يجهز.\n';
+  text += 'شكراً لتسوقك معنا! ❤️';
 
   const url = `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
   window.open(url, '_blank');
@@ -968,7 +993,7 @@ async function renderTopGames() {
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <div style="display:flex; align-items:center; gap:0.5rem; min-width:0;">
               <span style="font-size:1.1rem; flex-shrink:0;">${medal}</span>
-              <strong style="font-size:0.92rem; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${g.name}">${g.name}</strong>
+              <strong style="font-size:0.92rem; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${esc(g.name)}">${esc(g.name)}</strong>
             </div>
             <span style="font-size:0.8rem; font-weight:800; color:var(--clr-gold); background:rgba(245,158,11,0.12); padding:0.2rem 0.55rem; border-radius:var(--radius-full); flex-shrink:0;">${g.count} طلب</span>
           </div>
@@ -1021,6 +1046,7 @@ async function printOrderReceipt(orderId) {
   const statusKey = o.status || 'pending';
   const statusLabel = (STATUS_MAP[statusKey] && STATUS_MAP[statusKey].label) || statusKey;
 
+  const receiptCancelled = new Set((o.cancelledGames || o.cancelled_games || []).map(c => c.id));
   let calculatedGamesTotal = 0;
   const gamesDetailed = (o.games || []).map((g, idx) => {
     const cg = (allGames || []).find(ag =>
@@ -1030,7 +1056,8 @@ async function printOrderReceipt(orderId) {
     );
     const size = g.size || (cg && cg.size) || '';
     const price = (g.price !== undefined && g.price !== null && g.price !== '') ? Number(g.price) : ((cg && Number(cg.price)) || 0);
-    calculatedGamesTotal += price;
+    const isCancelled = receiptCancelled.has(g.id || g.name || g.nameAr);
+    if (!isCancelled) calculatedGamesTotal += price;
     const hardDrive = g.hardDrive || g.hard_drive || (cg && (cg.hard_drive || cg.hardDrive)) || '1';
     return {
       ...g,
@@ -1039,15 +1066,17 @@ async function printOrderReceipt(orderId) {
       name_ar: g.name_ar || g.nameAr || (cg && (cg.name_ar || cg.nameAr)) || '',
       size,
       price,
+      isCancelled,
       hardDrive
     };
   }).sort((a, b) => (parseInt(a.hardDrive) || 1) - (parseInt(b.hardDrive) || 1)).map((g, i) => ({ ...g, idx: i + 1 }));
 
-  const parsedTotal = parseFloat(o.totalPrice || o.total_price || o.total || 0);
-  const totalPrice = parsedTotal > 0 ? parsedTotal : calculatedGamesTotal;
+  const parsedTotal = parseFloat(o.totalPrice ?? o.total_price ?? o.total);
+  const receiptActive = gamesDetailed.filter(g => !g.isCancelled);
+  const totalPrice = Number.isFinite(parsedTotal) ? parsedTotal : calculatedGamesTotal;
   const discount = parseFloat(o.discount || 0);
   const finalPrice = Math.max(0, totalPrice - discount);
-  const totalSize = formatTotalSize(gamesDetailed) || 'غير محدد';
+  const totalSize = formatTotalSize(receiptActive) || 'غير محدد';
 
   // QR tracking link
   const trackingUrl = `${window.location.origin}/orders.html?phone=${encodeURIComponent(customerPhone)}`;
@@ -1059,7 +1088,7 @@ async function printOrderReceipt(orderId) {
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8">
-  <title>وصل طلب #${orderId} — NewLife</title>
+  <title>وصل طلب #${esc(orderId)} — NewLife</title>
   <style>
     @page {
       size: 80mm auto;
@@ -1216,7 +1245,7 @@ async function printOrderReceipt(orderId) {
     <table class="info-table">
       <tr>
         <td class="lbl">رقم الوصل:</td>
-        <td><strong>#${orderId}</strong></td>
+        <td><strong>#${esc(orderId)}</strong></td>
       </tr>
       <tr>
         <td class="lbl">التاريخ:</td>
@@ -1224,11 +1253,11 @@ async function printOrderReceipt(orderId) {
       </tr>
       <tr>
         <td class="lbl">الزبون:</td>
-        <td><strong>${customerName}</strong></td>
+        <td><strong>${esc(customerName)}</strong></td>
       </tr>
       <tr>
         <td class="lbl">الهاتف:</td>
-        <td style="direction:ltr; text-align:right;">${customerPhone}</td>
+        <td style="direction:ltr; text-align:right;">${esc(customerPhone)}</td>
       </tr>
       <tr>
         <td class="lbl">الحالة:</td>
@@ -1237,13 +1266,13 @@ async function printOrderReceipt(orderId) {
       ${customerAddress ? `
       <tr>
         <td class="lbl">العنوان:</td>
-        <td>${customerAddress}</td>
+        <td>${esc(customerAddress)}</td>
       </tr>
       ` : ''}
       ${orderNotes ? `
       <tr>
         <td class="lbl">ملاحظات:</td>
-        <td>${orderNotes}</td>
+        <td>${esc(orderNotes)}</td>
       </tr>
       ` : ''}
     </table>
@@ -1260,15 +1289,15 @@ async function printOrderReceipt(orderId) {
       </thead>
       <tbody>
         ${gamesDetailed.map(g => `
-          <tr>
+          <tr style="${g.isCancelled ? 'text-decoration:line-through;color:#777;' : ''}">
             <td class="col-num">${g.idx}</td>
             <td class="col-title">
-              <strong>${g.name_ar || g.name}</strong>
-              ${(g.name_ar && g.name && g.name !== g.name_ar) ? `<div style="font-size:8px; color:#555;">${g.name}</div>` : ''}
+              <strong>${esc(g.name_ar || g.name)}</strong>
+              ${(g.name_ar && g.name && g.name !== g.name_ar) ? `<div style="font-size:8px; color:#555;">${esc(g.name)}</div>` : ''}
             </td>
-            <td class="col-hdd">هارد ${g.hardDrive}</td>
-            <td class="col-sz">${g.size || '—'}</td>
-            <td class="col-pr"><strong>${g.price.toLocaleString()}</strong></td>
+            <td class="col-hdd">هارد ${esc(g.hardDrive)}</td>
+            <td class="col-sz">${esc(g.size || '—')}</td>
+            <td class="col-pr"><strong>${g.isCancelled ? 'ملغاة' : g.price.toLocaleString()}</strong></td>
           </tr>
         `).join('')}
       </tbody>
@@ -1277,7 +1306,7 @@ async function printOrderReceipt(orderId) {
     <div class="summary-box">
       <div class="summary-row">
         <span>عدد الألعاب:</span>
-        <strong>${gamesDetailed.length} ألعاب</strong>
+        <strong>${receiptActive.length} ألعاب</strong>
       </div>
       <div class="summary-row">
         <span>إجمالي حجم الألعاب:</span>
@@ -1413,14 +1442,14 @@ function renderGames() {
     <div class="admin-game-card ${game.isNew ? 'is-new' : ''}" style="${game.available === false ? 'opacity:0.62;border-color:rgba(239,68,68,0.45);' : ''}">
       <img
         class="admin-game-card__img"
-        src="${game.image || ''}"
-        alt="${game.nameAr || game.name}"
+        src="${esc(game.image || '')}"
+        alt="${esc(game.nameAr || game.name)}"
         onerror="this.src='https://placehold.co/400x140/110e20/7c3aed?text=🎮'"
         loading="lazy"
       >
       <div class="admin-game-card__body">
         <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px; flex-wrap:wrap;">
-          <div class="admin-game-card__name">${game.nameAr || game.name}</div>
+          <div class="admin-game-card__name">${esc(game.nameAr || game.name)}</div>
           <div style="display:flex; gap:4px; flex-wrap:wrap;">
             ${game.available === false ? '<span style="background:rgba(239,68,68,0.2);color:#f87171;border:1px solid rgba(239,68,68,0.4);padding:0.1rem 0.45rem;border-radius:12px;font-size:0.68rem;font-weight:700;">مخفية</span>' : ''}
             ${game.isArabic ? '<span style="background:rgba(16,185,129,0.2);color:#34d399;border:1px solid rgba(16,185,129,0.4);padding:0.1rem 0.45rem;border-radius:12px;font-size:0.68rem;font-weight:700;">معربة 🇸🇦</span>' : ''}
@@ -1429,9 +1458,9 @@ function renderGames() {
           </div>
         </div>
         <div class="admin-game-card__meta">
-          <span><i class="fas fa-hdd" style="font-size:0.65rem;margin-left:3px;"></i>هارد ${game.hardDrive || '1'}</span>
-          <span>${game.size || ''}</span>
-          <span>${catLabel[game.category] || game.category || ''}</span>
+          <span><i class="fas fa-hdd" style="font-size:0.65rem;margin-left:3px;"></i>هارد ${esc(game.hardDrive || '1')}</span>
+          <span>${esc(game.size || '')}</span>
+          <span>${esc(catLabel[game.category] || game.category || '')}</span>
         </div>
         <div class="admin-game-card__price">${Number(game.price).toLocaleString()} دينار</div>
       </div>
@@ -1672,7 +1701,7 @@ async function fetchGameDetailsOnline() {
             Adventure: 'مغامرة', Action: 'أكشن'
           };
           badge.style.display = 'inline-flex';
-          badge.innerHTML = `<i class="fas fa-magic" style="margin-left:4px;"></i> تم التحديد تلقائياً: ${catLabel[data.category] || data.category}`;
+          badge.innerHTML = `<i class="fas fa-magic" style="margin-left:4px;"></i> تم التحديد تلقائياً: ${esc(catLabel[data.category] || data.category)}`;
         }
       }
       // معاينة الصورة المجلوبة تلقائياً (من الداتابيز أو PSPKG مباشرة)
@@ -1826,7 +1855,7 @@ async function refreshGameImage(id) {
     const data = await res.json();
 
     if (res.ok && data.success) {
-      showToast('تم جلب وتحديث غلاف اللعبة من PSPKG بنجاح! ✨');
+      showToast(data.imageUpdated ? 'تم تحديث غلاف اللعبة بنجاح! ✨' : 'ما لكينا غلاف جديد، بس كمّلنا الوصف أو الفيديو الناقص');
       loadData();
     } else {
       showToast(data.error || 'فشل تحديث الصورة', 'error');
@@ -1895,7 +1924,7 @@ async function bulkRefreshImages(type) {
       const game = games[i];
       const percentage = Math.round(((i) / total) * 100);
       progressBar.style.width = `${percentage}%`;
-      progressText.innerHTML = `جاري جلب: <strong>${game.name}</strong> (${i + 1} من ${total})`;
+      progressText.innerHTML = `جاري جلب: <strong>${esc(game.name)}</strong> (${i + 1} من ${total})`;
 
       try {
         const updateRes = await fetch(`/api/games/refresh-specific/${game.id}`, {
@@ -2228,11 +2257,11 @@ function renderCustomers() {
   tbody.innerHTML = allCustomers.map((c, i) => {
     return `<tr>
       <td><span class="customer-rank">${i + 1}</span></td>
-      <td style="font-family:var(--font-en);font-size:0.85rem;">${c.phone}</td>
-      <td><strong>${c.name}</strong></td>
+      <td style="font-family:var(--font-en);font-size:0.85rem;">${esc(c.phone)}</td>
+      <td><strong>${esc(c.name)}</strong></td>
       <td>
         <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
-          <button class="btn btn-ghost btn-sm" onclick="viewCustomerOrders('${c.phone}')" title="عرض طلبات الزبون">
+          <button class="btn btn-ghost btn-sm" onclick="viewCustomerOrders(${jsArg(c.phone)})" title="عرض طلبات الزبون">
             <i class="fas fa-shopping-bag"></i> الطلبات
           </button>
         </div>
@@ -2288,7 +2317,8 @@ function showToast(msg, type = 'success') {
   const toast = document.createElement('div');
   toast.className = `toast toast--${type}`;
   const icons = { success: 'fa-check-circle', error: 'fa-exclamation-circle', info: 'fa-info-circle' };
-  toast.innerHTML = `<i class="fas ${icons[type] || 'fa-check-circle'}"></i> ${msg}`;
+  toast.innerHTML = `<i class="fas ${icons[type] || 'fa-check-circle'}"></i> `;
+  toast.append(msg);
   container.appendChild(toast);
 
   requestAnimationFrame(() => {

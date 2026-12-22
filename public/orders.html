@@ -249,7 +249,7 @@
         <div class="search-row">
           <input type="tel" id="searchPhone" class="form-input" placeholder="07xxxxxxxxx"
             autocomplete="tel" onkeydown="if(event.key==='Enter') fetchOrders()">
-          <button class="btn btn-primary" onclick="fetchOrders()" id="searchBtn">
+          <button class="btn btn-primary" onclick="fetchOrders()" id="searchBtn" style="flex-shrink:0;white-space:nowrap;">
             <i class="fas fa-search"></i> بحث
           </button>
         </div>
@@ -328,6 +328,13 @@
     /* ══════════════════════════════════════════
        State
     ══════════════════════════════════════════ */
+    // ── حماية: أي نص جاي من الزبون أو قاعدة البيانات ينعرض كنص وليس ككود ──
+    function esc(v) {
+      return String(v ?? '').replace(/[&<>"'`]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c]));
+    }
+    // قيمة آمنة داخل onclick="fn(...)"
+    const jsArg = v => esc(JSON.stringify(String(v ?? '')));
+
     const STATUS_MAP = {
       pending:   { label: 'قيد الانتظار', cls: 'badge-pending',   steps: 0 },
       confirmed: { label: 'مؤكد',          cls: 'badge-confirmed', steps: 1 },
@@ -350,16 +357,16 @@
        حساب مجموع الأحجام
     ══════════════════════════════════════════ */
     function parseSizeToGB(sizeStr) {
-      if (!sizeStr) return 0;
-      const s = sizeStr.toString().trim();
-      const numMatch = s.match(/([\d.]+)/);
-      if (!numMatch) return 0;
-      const num = parseFloat(numMatch[1]);
-      if (!Number.isFinite(num)) return 0;
-      const lower = s.toLowerCase();
-      if (lower.includes('tb') || lower.includes('ت')) return num * 1024;
-      if (lower.includes('mb') || lower.includes('م')) return num / 1024;
-      return num;
+      const s = String(sizeStr || '')
+        .replace(/[٠-٩]/g, d => d.charCodeAt(0) - 0x0660)
+        .replace('٫', '.')
+        .toLowerCase();
+      const m = s.match(/\d+(\.\d+)?/);
+      if (!m) return 0;
+      const n = parseFloat(m[0]);
+      if (/tb|تيرا|تيرة|\d\s*ت\s*$/.test(s)) return n * 1024;
+      if (/mb|مي[جغكق]ا|\d\s*م\s*$/.test(s)) return n / 1024;
+      return n;
     }
 
     function formatTotalSize(games) {
@@ -391,6 +398,31 @@
     }
 
     /* ══════════════════════════════════════════
+       أرقام الطلبات المحفوظة بهذا الجهاز (إثبات أن الطلب للزبون)
+    ══════════════════════════════════════════ */
+    function knownOrderIds() {
+      try { return JSON.parse(localStorage.getItem('nl_order_ids') || '[]').filter(id => /^ORD-\d+$/.test(id)); }
+      catch (e) { return []; }
+    }
+
+    async function unlockOrder() {
+      const typed = prompt('اكتب رقم الطلب الموجود بالوصل (مثال: ORD-12345678)');
+      if (!typed) return;
+      const digits = typed.replace(/[٠-٩]/g, d => d.charCodeAt(0) - 0x0660).replace(/\D/g, '');
+      if (!digits) { showToast('رقم الطلب غير صحيح', 'error'); return; }
+      const id = 'ORD-' + digits;
+      const before = knownOrderIds();
+      localStorage.setItem('nl_order_ids', JSON.stringify([id, ...before.filter(x => x !== id)].slice(0, 30)));
+      await fetchOrders();
+      if (loadedOrdersById[id]) {
+        showToast('تم فتح تفاصيل الطلب ✅');
+      } else {
+        localStorage.setItem('nl_order_ids', JSON.stringify(before));
+        showToast('رقم الطلب غير مطابق لرقم الهاتف', 'error');
+      }
+    }
+
+    /* ══════════════════════════════════════════
        Fetch Orders
     ══════════════════════════════════════════ */
     async function fetchOrders() {
@@ -406,7 +438,9 @@
 
       try {
         localStorage.setItem('customer_phone', phone);
-        const res = await fetch('/api/orders?phone=' + encodeURIComponent(phone));
+        const res = await fetch('/api/orders?phone=' + encodeURIComponent(phone), {
+          headers: { 'x-order-ids': knownOrderIds().join(',') }
+        });
         if (!res.ok) throw new Error();
         const data = await res.json();
         const orders = data.data || [];
@@ -438,7 +472,8 @@
           const s         = STATUS_MAP[status] || STATUS_MAP.pending;
           const dateObj   = new Date(order.createdAt || order.created_at || order.date);
           const dateStr   = isNaN(dateObj.getTime()) ? 'اليوم' : dateObj.toLocaleDateString('ar-IQ', { year:'numeric', month:'long', day:'numeric' });
-          const isPending = status === 'pending';
+          const verified  = order.verified !== false;
+          const isPending = status === 'pending' && verified;
 
           const completedGames = order.completedGames || order.completed_games || [];
           const cancelledGames = order.cancelledGames || order.cancelled_games || [];
@@ -450,14 +485,14 @@
           return `<div class="order-card" style="animation-delay:${idx*0.07}s">
             <div class="order-card__header">
               <div>
-                <div class="order-id">#${orderId}</div>
-                <div class="order-name">${custName}</div>
+                <div class="order-id">${verified ? '#' + esc(orderId) : '🔒 طلب محمي'}</div>
+                <div class="order-name">${verified ? esc(custName) : ''}</div>
                 <div class="order-date"><i class="far fa-calendar-alt" style="margin-left:4px;"></i>${dateStr}</div>
               </div>
               <div style="display:flex; flex-direction:column; align-items:flex-end; gap:0.4rem;">
                 <span class="badge ${s.cls}">${s.label}</span>
-                ${status !== 'delivered' && status !== 'cancelled' ? `
-                  <button class="btn btn-ghost btn-sm" onclick="toggleOrderNotification('${orderId}')" id="notify-btn-${orderId}" title="تفعيل إشعار الجاهزية على المتصفح" style="font-size:0.72rem; color:var(--clr-gold); padding:0.2rem 0.55rem; border-radius:var(--radius-sm); border:1px solid rgba(245,158,11,0.25);">
+                ${verified && status !== 'delivered' && status !== 'cancelled' ? `
+                  <button class="btn btn-ghost btn-sm" onclick="toggleOrderNotification('${esc(orderId)}')" id="notify-btn-${esc(orderId)}" title="تفعيل إشعار الجاهزية على المتصفح" style="font-size:0.72rem; color:var(--clr-gold); padding:0.2rem 0.55rem; border-radius:var(--radius-sm); border:1px solid rgba(245,158,11,0.25);">
                     <i class="fas fa-bell"></i> تنبيه الجاهزية
                   </button>
                 ` : ''}
@@ -483,10 +518,10 @@
                   const isDone = status === 'delivered' || completedGames.includes(gId);
                   const cancelObj = cancelledGames.find(x => x.id === gId);
                   return `<li style="${cancelObj ? 'text-decoration:line-through;opacity:0.6;' : ''}">
-                    <strong>${g.name_ar||g.nameAr||g.name}</strong> — هارد ${g.hardDrive||g.hard_drive||'1'}
-                    ${g.size ? ` <span style="font-size:0.78rem;background:rgba(124,58,237,0.15);color:var(--clr-primary-light);border-radius:3px;padding:0.05rem 0.35rem;font-weight:600;margin-right:4px;"><i class="fas fa-hdd" style="font-size:0.6rem;margin-left:2px;"></i>${g.size}</span>` : ''}
+                    <strong>${esc(g.name_ar||g.nameAr||g.name)}</strong> — هارد ${esc(g.hardDrive||g.hard_drive||'1')}
+                    ${g.size ? ` <span style="font-size:0.78rem;background:rgba(124,58,237,0.15);color:var(--clr-primary-light);border-radius:3px;padding:0.05rem 0.35rem;font-weight:600;margin-right:4px;"><i class="fas fa-hdd" style="font-size:0.6rem;margin-left:2px;"></i>${esc(g.size)}</span>` : ''}
                     ${isDone && !cancelObj ? `<span style="font-size:0.72rem;color:var(--clr-success);margin-right:auto;font-weight:700;"><i class="fas fa-check-circle"></i> جاهزة</span>` : ''}
-                    ${cancelObj ? `<span style="font-size:0.72rem;color:var(--clr-danger);margin-right:auto;">ملغاة (${cancelObj.reason})</span>` : ''}
+                    ${cancelObj ? `<span style="font-size:0.72rem;color:var(--clr-danger);margin-right:auto;">ملغاة (${esc(cancelObj.reason)})</span>` : ''}
                   </li>`;
                 }).join('')}
               </ul>
@@ -497,7 +532,7 @@
                   <strong style="color:var(--clr-primary-light);">${totalSize}</strong>
                 </div>` : '';
               })()}
-              ${order.notes ? `<div style="font-size:0.82rem;color:var(--clr-text-muted);margin-top:0.5rem;background:var(--clr-surface-2);padding:0.5rem;border-radius:var(--radius-sm);"><i class="fas fa-sticky-note" style="margin-left:4px;"></i>ملاحظات: ${order.notes}</div>` : ''}
+              ${order.notes ? `<div style="font-size:0.82rem;color:var(--clr-text-muted);margin-top:0.5rem;background:var(--clr-surface-2);padding:0.5rem;border-radius:var(--radius-sm);"><i class="fas fa-sticky-note" style="margin-left:4px;"></i>ملاحظات: ${esc(order.notes)}</div>` : ''}
             </div>
 
             <div class="order-card__footer">
@@ -510,14 +545,18 @@
               <div style="display:flex;gap:0.4rem;align-items:center;">
                 ${isPending ? `
                   <button class="btn btn-gold btn-sm"
-                    onclick="openEOMFromOrder('${orderId}')"
+                    onclick="openEOMFromOrder('${esc(orderId)}')"
                     style="font-size:0.82rem;">
                     <i class="fas fa-edit"></i> تعديل الطلب
                   </button>
                   <button class="btn btn-danger btn-sm"
-                    onclick="cancelCustomerOrder('${orderId}')"
+                    onclick="cancelCustomerOrder('${esc(orderId)}')"
                     style="font-size:0.78rem;">
                     <i class="fas fa-times"></i> إلغاء
+                  </button>
+                ` : !verified && status === 'pending' ? `
+                  <button class="btn btn-gold btn-sm" onclick="unlockOrder()" style="font-size:0.8rem;">
+                    <i class="fas fa-lock-open"></i> تعديل أو إلغاء
                   </button>
                 ` : `
                   <span style="font-size:0.78rem;color:var(--clr-text-muted);">
@@ -557,7 +596,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ phone })
         });
-        if (!res.ok) throw new Error();
+        if (!res.ok) { showToast((await res.json().catch(() => ({}))).error || 'تعذر إلغاء الطلب', 'error'); return; }
         showToast('تم إلغاء الطلب بنجاح');
         fetchOrders();
       } catch (e) {
@@ -640,12 +679,12 @@
       list.innerHTML = filtered.map(g => {
         const alreadyIn = eomGames.some(og => og.id === g.id);
         return `<div class="eom-catalog-item ${alreadyIn ? 'added' : ''}"
-          onclick="${alreadyIn ? '' : `addGameToOrder('${g.id}')`}">
-          <img src="${g.image||''}" alt="${g.nameAr||g.name}"
+          onclick="${alreadyIn ? '' : `addGameToOrder('${esc(g.id)}')`}">
+          <img src="${esc(g.image||'')}" alt="${esc(g.nameAr||g.name)}"
             onerror="this.src='https://placehold.co/36x48/110e20/7c3aed?text=🎮'">
           <div class="eom-catalog-info">
-            <div class="eom-catalog-name">${g.nameAr||g.name}</div>
-            <div class="eom-catalog-meta">هارد ${g.hardDrive||'1'} • ${g.size||''}</div>
+            <div class="eom-catalog-name">${esc(g.nameAr||g.name)}</div>
+            <div class="eom-catalog-meta">هارد ${esc(g.hardDrive||'1')} • ${esc(g.size||'')}</div>
           </div>
           <div class="eom-catalog-price">${Number(g.price).toLocaleString()}</div>
           <i class="fas ${alreadyIn ? 'fa-check' : 'fa-plus-circle'} eom-add-icon"
@@ -673,11 +712,11 @@
 
       list.innerHTML = eomGames.map((g, idx) => `
         <div class="eom-order-item">
-          <img src="${g.image||''}" alt="${g.nameAr||g.name}"
+          <img src="${esc(g.image||'')}" alt="${esc(g.nameAr||g.name)}"
             onerror="this.src='https://placehold.co/36x48/110e20/7c3aed?text=🎮'">
           <div class="eom-order-info">
-            <div class="eom-order-name">${g.nameAr||g.name}</div>
-            <div class="eom-order-meta">هارد ${g.hardDrive||'1'} • ${g.size||''}</div>
+            <div class="eom-order-name">${esc(g.nameAr||g.name)}</div>
+            <div class="eom-order-meta">هارد ${esc(g.hardDrive||'1')} • ${esc(g.size||'')}</div>
           </div>
           <div class="eom-order-price">${Number(g.price).toLocaleString()}</div>
           <button class="eom-remove-btn" onclick="removeGameFromOrder(${idx})" title="حذف من الطلب">
@@ -788,7 +827,8 @@
       const t = document.createElement('div');
       t.className = `toast toast--${type}`;
       const icons = { success:'fa-check-circle', error:'fa-exclamation-circle', info:'fa-info-circle' };
-      t.innerHTML = `<i class="fas ${icons[type]||'fa-check-circle'}"></i> ${msg}`;
+      t.innerHTML = `<i class="fas ${icons[type] || 'fa-check-circle'}"></i> `;
+  t.append(msg);
       c.appendChild(t);
       requestAnimationFrame(() => { requestAnimationFrame(() => t.classList.add('show')); });
       setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 400); }, 3200);

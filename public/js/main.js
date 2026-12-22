@@ -12,6 +12,13 @@ if ('serviceWorker' in navigator) {
   });
 }
 
+// ── حماية: أي نص جاي من الزبون أو قاعدة البيانات ينعرض كنص وليس ككود ──
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"'`]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c]));
+}
+// قيمة آمنة داخل onclick="fn(...)"
+const jsArg = v => esc(JSON.stringify(String(v ?? '')));
+
 // ── State ─────────────────────────────────────────────────────
 let allGames          = [];
 let cart              = JSON.parse(localStorage.getItem('nl_cart') || '[]');
@@ -29,7 +36,6 @@ let storeOfferConfig  = { bundleEnabled: true, bundleEveryN: 6, hasPromoCode: fa
 let customerPoints    = 0;
 let appliedPromoCode  = '';
 let appliedPromoDisc  = 0;
-let phoneLookupTimer  = null;
 
 // ── Category Dictionary ───────────────────────────────────────
 const catLabel = {
@@ -71,7 +77,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const phoneInput = document.getElementById('customerPhone');
   if (savedPhone && phoneInput) {
     phoneInput.value = savedPhone;
-    handleCustomerPhoneLookup(savedPhone);
+    const nameInput = document.getElementById('customerName');
+    if (nameInput) nameInput.value = localStorage.getItem('customer_name') || '';
   }
 });
 
@@ -132,7 +139,9 @@ async function fetchGames() {
   try {
     const res  = await fetch('/api/games?limit=2000');
     const data = await res.json();
-    allGames   = data.data || [];
+    if (!res.ok || !Array.isArray(data.data)) throw new Error('games');
+    allGames   = data.data;
+    syncCartWithCatalog();
 
     // إعداد ألعاب الهيرو المميزة (5 ألعاب ذات بوسترات واضحة)
     setupFeaturedGames();
@@ -160,6 +169,23 @@ async function fetchGames() {
         </div>`;
     }
   }
+}
+
+// ── تحديث السلة المحفوظة بآخر الأسعار والتوفر ──────────────────
+function syncCartWithCatalog() {
+  if (cart.length === 0) return;
+  let removed = 0, repriced = 0;
+  cart = cart.reduce((list, item) => {
+    const game = allGames.find(g => g.id === item.id);
+    if (!game || game.available === false) { removed++; return list; }
+    if (Number(game.price) !== Number(item.price)) repriced++;
+    list.push(game);
+    return list;
+  }, []);
+  saveCart();
+  updateCartBadge();
+  if (removed) showToast(`${removed} من ألعاب سلتك ما عادت متوفرة وانشالت`, 'info');
+  if (repriced) showToast('تحدثت أسعار بعض الألعاب بسلتك', 'info');
 }
 
 // ── Setup Featured Games ──────────────────────────────────────
@@ -191,11 +217,11 @@ function initHeroShowcase() {
         class="hero-thumb ${i === 0 ? 'active' : ''}" 
         onclick="selectHeroGame(${i})" 
         data-index="${i}"
-        title="${game.nameAr || game.name}"
+        title="${esc(game.nameAr || game.name)}"
       >
         <img 
-          src="${game.image || ''}" 
-          alt="${game.nameAr || game.name}"
+          src="${esc(game.image || '')}" 
+          alt="${esc(game.nameAr || game.name)}"
           loading="lazy"
           onerror="this.src='https://placehold.co/400x600/110e20/7c3aed?text=🎮'"
         >
@@ -233,7 +259,7 @@ function setHeroGame(index) {
   // الخلفية السينمائية
   const backdrop = document.getElementById('heroBackdrop');
   if (backdrop) {
-    backdrop.style.backgroundImage = `url('${game.image || ''}')`;
+    backdrop.style.backgroundImage = `url('${esc(game.image || '')}')`;
   }
 
   // الوسم
@@ -264,20 +290,14 @@ function setHeroGame(index) {
     sizeEl.textContent = game.size || 'متوفر';
   }
 
-  // التقييم (ديناميكي أو تقديري)
-  const ratingEl = document.getElementById('heroRating');
-  if (ratingEl) {
-    ratingEl.textContent = '4.8 من 5';
-  }
-
   // التاجات والتصنيف
   const genreContainer = document.getElementById('heroGenreTags');
   if (genreContainer) {
     const catName = catLabel[game.category] || game.category || 'عام';
     const hardDriveText = game.hardDrive ? `هارد ${game.hardDrive}` : '';
     genreContainer.innerHTML = `
-      <span class="hero-genre-pill"><i class="fas fa-gamepad" style="margin-left:4px;"></i>${catName}</span>
-      ${hardDriveText ? `<span class="hero-genre-pill" style="color:var(--clr-gold);"><i class="fas fa-hdd" style="margin-left:4px;"></i>${hardDriveText}</span>` : ''}
+      <span class="hero-genre-pill"><i class="fas fa-gamepad" style="margin-left:4px;"></i>${esc(catName)}</span>
+      ${hardDriveText ? `<span class="hero-genre-pill" style="color:var(--clr-gold);"><i class="fas fa-hdd" style="margin-left:4px;"></i>${esc(hardDriveText)}</span>` : ''}
     `;
   }
 
@@ -354,7 +374,7 @@ function formatTrailerEmbedUrl(url) {
     return `https://www.youtube.com/embed/${watchMatch[1]}?autoplay=1&rel=0&modestbranding=1`;
   }
 
-  return url;
+  return /^(https?:)?\/\//i.test(url) || url.startsWith('/') ? url : '';
 }
 
 function openTrailerModal(title, trailerUrl, poster = '') {
@@ -370,17 +390,17 @@ function openTrailerModal(title, trailerUrl, poster = '') {
     if (trailerUrl.endsWith('.mp4') || trailerUrl.endsWith('.webm')) {
       trailerBody.innerHTML = `
         <video 
-          src="${trailerUrl}" 
+          src="${esc(trailerUrl)}" 
           controls 
           autoplay 
-          poster="${poster}"
+          poster="${esc(poster)}"
           style="position:absolute; inset:0; width:100%; height:100%; background:#000;"
         ></video>`;
     } else {
       trailerBody.innerHTML = `
         <iframe 
-          src="${embedUrl}" 
-          title="${title}"
+          src="${esc(embedUrl)}" 
+          title="${esc(title)}"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" 
           allowfullscreen
           style="position:absolute; inset:0; width:100%; height:100%; border:none;"
@@ -393,7 +413,7 @@ function openTrailerModal(title, trailerUrl, poster = '') {
     trailerBody.innerHTML = `
       <iframe 
         src="${ytSearchUrl}" 
-        title="${title}"
+        title="${esc(title)}"
         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" 
         allowfullscreen
         style="position:absolute; inset:0; width:100%; height:100%; border:none;"
@@ -616,11 +636,11 @@ function buildGameCard(game, inCart, index) {
   card.style.animationDelay = `${(index % 12) * 0.04}s`;
 
   card.innerHTML = `
-    <div class="game-card__img-wrap" onclick="openGameDetailModal('${game.id}')">
+    <div class="game-card__img-wrap" onclick="openGameDetailModal('${esc(game.id)}')">
       <img
         class="game-card__img"
-        src="${game.image || ''}"
-        alt="${game.nameAr || game.name}"
+        src="${esc(game.image || '')}"
+        alt="${esc(game.nameAr || game.name)}"
         loading="lazy"
         onload="this.classList.add('loaded')"
         onerror="this.src='https://placehold.co/400x600/110e20/7c3aed?text=🎮'"
@@ -638,7 +658,7 @@ function buildGameCard(game, inCart, index) {
       ` : ''}
       <div class="game-card__badge">
         <i class="fas fa-hdd" style="font-size:0.65rem;margin-left:3px;"></i>
-        هارد ${game.hardDrive || '1'}${platform === 'PS5' ? ' • PS5' : ''}
+        هارد ${esc(game.hardDrive || '1')}${platform === 'PS5' ? ' • PS5' : ''}
       </div>
       <div class="game-card__in-cart" title="في السلة">
         <i class="fas fa-check"></i>
@@ -646,8 +666,8 @@ function buildGameCard(game, inCart, index) {
       <div class="game-card__overlay">
         <button
           class="game-card__add-btn"
-          onclick="event.stopPropagation(); handleCardAction('${game.id}')"
-          id="card-btn-${game.id}"
+          onclick="event.stopPropagation(); handleCardAction('${esc(game.id)}')"
+          id="card-btn-${esc(game.id)}"
           aria-label="${inCart ? 'إزالة من السلة' : 'إضافة للسلة'}"
         >
           <i class="fas ${inCart ? 'fa-check' : 'fa-cart-plus'}"></i>
@@ -655,14 +675,14 @@ function buildGameCard(game, inCart, index) {
         </button>
       </div>
     </div>
-    <div class="game-card__body" onclick="openGameDetailModal('${game.id}')">
+    <div class="game-card__body" onclick="openGameDetailModal('${esc(game.id)}')">
       <div class="game-card__title">
-        ${game.nameAr || game.name}
+        ${esc(game.nameAr || game.name)}
         ${isNew ? '<span class="game-card__new-tag" style="margin-right:6px;"><i class="fas fa-fire"></i> جديد</span>' : ''}
       </div>
       <div class="game-card__meta">
-        <span><i class="fas fa-tag" style="font-size:0.65rem;margin-left:3px;"></i>${catLabel[game.category] || game.category}</span>
-        <span>${game.size || ''}</span>
+        <span><i class="fas fa-tag" style="font-size:0.65rem;margin-left:3px;"></i>${esc(catLabel[game.category] || game.category)}</span>
+        <span>${esc(game.size || '')}</span>
       </div>
       <div style="display:flex; justify-content:space-between; align-items:center; margin-top:0.4rem;">
         <div class="game-card__price" style="margin-top:0;">
@@ -671,8 +691,8 @@ function buildGameCard(game, inCart, index) {
         <button 
           class="btn btn-gold btn-sm"
           style="padding:0.3rem 0.65rem; border-radius:8px; font-size:0.85rem;"
-          onclick="event.stopPropagation(); handleCardAction('${game.id}')"
-          id="body-btn-${game.id}"
+          onclick="event.stopPropagation(); handleCardAction('${esc(game.id)}')"
+          id="body-btn-${esc(game.id)}"
           title="${inCart ? 'في السلة' : 'إضافة للسلة'}"
         >
           <i class="fas ${inCart ? 'fa-check' : 'fa-cart-plus'}"></i>
@@ -773,16 +793,16 @@ function handleOverlayClick(e) {
 
 // ── Size Calculator ───────────────────────────────────────────
 function parseSizeToGB(sizeStr) {
-  if (!sizeStr) return 0;
-  const s = sizeStr.toString().trim();
-  const numMatch = s.match(/([\d.]+)/);
-  if (!numMatch) return 0;
-  const num = parseFloat(numMatch[1]);
-  if (!Number.isFinite(num)) return 0;
-  const lower = s.toLowerCase();
-  if (lower.includes('tb') || lower.includes('ت')) return num * 1024;
-  if (lower.includes('mb') || lower.includes('م')) return num / 1024;
-  return num;
+  const s = String(sizeStr || '')
+    .replace(/[٠-٩]/g, d => d.charCodeAt(0) - 0x0660)
+    .replace('٫', '.')
+    .toLowerCase();
+  const m = s.match(/\d+(\.\d+)?/);
+  if (!m) return 0;
+  const n = parseFloat(m[0]);
+  if (/tb|تيرا|تيرة|\d\s*ت\s*$/.test(s)) return n * 1024;
+  if (/mb|مي[جغكق]ا|\d\s*م\s*$/.test(s)) return n / 1024;
+  return n;
 }
 
 function formatTotalSize(games) {
@@ -838,31 +858,6 @@ function updateCartHddMeter() {
       </span>
     `;
   }
-}
-
-// ── Live Customer Name Auto-Recognition Lookup ────────────────
-function handleCustomerPhoneLookup(val) {
-  if (phoneLookupTimer) clearTimeout(phoneLookupTimer);
-  const cleanPhone = (val || '').trim();
-
-  if (cleanPhone.length < 10) {
-    return;
-  }
-
-  phoneLookupTimer = setTimeout(async () => {
-    try {
-      const res = await fetch(`/api/customers/${encodeURIComponent(cleanPhone)}`);
-      if (!res.ok) return;
-      const data = await res.json();
-
-      if (data && data.exists) {
-        const nameInput = document.getElementById('customerName');
-        if (nameInput && !nameInput.value.trim() && data.name && data.name !== 'زبون جديد') {
-          nameInput.value = data.name;
-        }
-      }
-    } catch (e) {}
-  }, 350);
 }
 
 // ── Apply Promo Code ──────────────────────────────────────────
@@ -921,19 +916,19 @@ function renderCartItems() {
     <div class="cart-item">
       <img
         class="cart-item__img"
-        src="${item.image || ''}"
-        alt="${item.nameAr || item.name}"
+        src="${esc(item.image || '')}"
+        alt="${esc(item.nameAr || item.name)}"
         onerror="this.src='https://placehold.co/54x72/110e20/7c3aed?text=🎮'"
       >
       <div class="cart-item__info">
-        <div class="cart-item__name">${item.nameAr || item.name}</div>
+        <div class="cart-item__name">${esc(item.nameAr || item.name)}</div>
         <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
           <div class="cart-item__price">${Number(item.price).toLocaleString()} دينار</div>
-          <span style="font-size:0.71rem;background:rgba(255,255,255,0.06);color:var(--clr-text-muted);border-radius:4px;padding:0.1rem 0.4rem;">هارد ${item.hardDrive || '1'}</span>
-          ${item.size ? `<span style="font-size:0.73rem;background:rgba(124,58,237,0.15);color:var(--clr-primary-light);border-radius:4px;padding:0.1rem 0.4rem;font-weight:600;"><i class="fas fa-hdd" style="font-size:0.65rem;margin-left:2px;"></i>${item.size}</span>` : ''}
+          <span style="font-size:0.71rem;background:rgba(255,255,255,0.06);color:var(--clr-text-muted);border-radius:4px;padding:0.1rem 0.4rem;">هارد ${esc(item.hardDrive || '1')}</span>
+          ${item.size ? `<span style="font-size:0.73rem;background:rgba(124,58,237,0.15);color:var(--clr-primary-light);border-radius:4px;padding:0.1rem 0.4rem;font-weight:600;"><i class="fas fa-hdd" style="font-size:0.65rem;margin-left:2px;"></i>${esc(item.size)}</span>` : ''}
         </div>
       </div>
-      <button class="cart-item__remove" onclick="removeFromCart('${item.id}')" aria-label="حذف ${item.nameAr || item.name}">
+      <button class="cart-item__remove" onclick="removeFromCart('${esc(item.id)}')" aria-label="حذف ${esc(item.nameAr || item.name)}">
         <i class="fas fa-trash-alt"></i>
       </button>
     </div>
@@ -1028,6 +1023,12 @@ async function submitOrder(e) {
     if (res.ok) {
       const resData = await res.json().catch(() => ({}));
       localStorage.setItem('customer_phone', phone);
+      localStorage.setItem('customer_name', name);
+      // رقم الطلب المحفوظ بالجهاز هو الذي يفتح تفاصيل الطلب بصفحة "طلباتي"
+      try {
+        const ids = JSON.parse(localStorage.getItem('nl_order_ids') || '[]');
+        localStorage.setItem('nl_order_ids', JSON.stringify([resData.order_id, ...ids].slice(0, 30)));
+      } catch (e) {}
       cart = [];
       appliedPromoCode = '';
       appliedPromoDisc = 0;
@@ -1037,15 +1038,18 @@ async function submitOrder(e) {
         c.classList.remove('in-cart');
         const b = c.querySelector('.game-card__add-btn');
         if (b) b.innerHTML = '<i class="fas fa-cart-plus"></i> إضافة للسلة';
+        const body = document.getElementById(`body-btn-${c.dataset.id}`);
+        if (body) body.innerHTML = '<i class="fas fa-cart-plus"></i>';
       });
       closeCart();
       document.getElementById('checkoutForm').reset();
       document.getElementById('customerPhone').value = phone;
-      handleCustomerPhoneLookup(phone);
+      document.getElementById('customerName').value = name;
       showToast(`تم إرسال طلبك #${resData.order_id || ''} بنجاح! شكراً لك 🎮`);
     } else {
       const err = await res.json().catch(() => ({}));
       showToast(err.error || 'حدث خطأ أثناء إرسال الطلب', 'error');
+      if (err.code === 'CATALOG_CHANGED') { await fetchGames(); renderCartItems(); }
     }
   } catch {
     showToast('فشل الاتصال بالخادم', 'error');
@@ -1087,7 +1091,7 @@ function openGameDetailModal(gameId) {
 
   title.innerHTML = `
     <i class="fas fa-compact-disc" style="color:var(--clr-gold); margin-left:0.5rem;"></i>
-    ${game.nameAr || game.name}
+    ${esc(game.nameAr || game.name)}
   `;
 
   let videoHtml = '';
@@ -1095,13 +1099,13 @@ function openGameDetailModal(gameId) {
     if (game.trailer.endsWith('.mp4') || game.trailer.endsWith('.webm')) {
       videoHtml = `
         <div style="width:100%; border-radius:var(--radius-lg); overflow:hidden; background:#000;">
-          <video src="${game.trailer}" controls style="width:100%; max-height:280px;" poster="${game.image || ''}"></video>
+          <video src="${esc(game.trailer)}" controls style="width:100%; max-height:280px;" poster="${esc(game.image || '')}"></video>
         </div>`;
     } else {
       const embedUrl = formatTrailerEmbedUrl(game.trailer);
       videoHtml = `
         <div style="position:relative; padding-bottom:56.25%; height:0; overflow:hidden; border-radius:var(--radius-lg);">
-          <iframe src="${embedUrl}" style="position:absolute; top:0; left:0; width:100%; height:100%; border:0;" allowfullscreen></iframe>
+          <iframe src="${esc(embedUrl)}" style="position:absolute; top:0; left:0; width:100%; height:100%; border:0;" allowfullscreen></iframe>
         </div>`;
     }
   }
@@ -1123,27 +1127,27 @@ function openGameDetailModal(gameId) {
 
     <div style="display:flex; gap:1.25rem; align-items:flex-start; flex-wrap:wrap;">
       <img
-        src="${game.image || ''}"
-        alt="${game.nameAr || game.name}"
+        src="${esc(game.image || '')}"
+        alt="${esc(game.nameAr || game.name)}"
         style="width:140px; height:195px; object-fit:cover; border-radius:var(--radius-lg); box-shadow:0 12px 28px rgba(0,0,0,0.6); border:1px solid rgba(255,255,255,0.1);"
         onerror="this.src='https://placehold.co/400x600/110e20/7c3aed?text=🎮'"
       >
       <div style="flex:1; min-width:200px; display:flex; flex-direction:column; gap:0.5rem;">
         <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.5rem;">
-          <h3 style="font-size:1.3rem; font-weight:900; color:#fff;">${game.nameAr || game.name}</h3>
-          <button type="button" class="btn btn-ghost btn-sm" onclick="shareGameLink('${game.id}')" title="مشاركة رابط اللعبة" style="padding:0.3rem 0.55rem;">
+          <h3 style="font-size:1.3rem; font-weight:900; color:#fff;">${esc(game.nameAr || game.name)}</h3>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="shareGameLink('${esc(game.id)}')" title="مشاركة رابط اللعبة" style="padding:0.3rem 0.55rem;">
             <i class="fas fa-share-nodes"></i>
           </button>
         </div>
-        <div style="font-size:0.9rem; color:var(--clr-text-muted); font-family:var(--font-en);">${game.name}</div>
+        <div style="font-size:0.9rem; color:var(--clr-text-muted); font-family:var(--font-en);">${esc(game.name)}</div>
         
         <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-top:0.35rem;">
           ${isNew ? `<span class="badge" style="background:var(--grad-amber); color:#07050f; font-weight:800; font-size:0.75rem;"><i class="fas fa-fire" style="margin-left:3px;"></i>جديد</span>` : ''}
           ${isArabic ? `<span class="badge" style="background:rgba(16,185,129,0.18); color:#10b981; border:1px solid rgba(16,185,129,0.35); font-weight:800; font-size:0.75rem;"><i class="fas fa-language" style="margin-left:3px;"></i>معربة 🇸🇦</span>` : ''}
-          <span class="badge" style="background:rgba(59,130,246,0.15); color:#60a5fa; border:1px solid rgba(59,130,246,0.3); font-size:0.75rem;"><i class="fab fa-playstation" style="margin-left:3px;"></i>${platform}</span>
-          <span class="badge badge-pending" style="font-size:0.75rem;"><i class="fas fa-tag" style="margin-left:3px;"></i>${catLabel[game.category] || game.category}</span>
-          <span class="badge badge-confirmed" style="font-size:0.75rem;"><i class="fas fa-hdd" style="margin-left:3px;"></i>هارد ${game.hardDrive || '1'}</span>
-          <span class="badge badge-delivered" style="font-size:0.75rem;"><i class="fas fa-database" style="margin-left:3px;"></i>${game.size || ''}</span>
+          <span class="badge" style="background:rgba(59,130,246,0.15); color:#60a5fa; border:1px solid rgba(59,130,246,0.3); font-size:0.75rem;"><i class="fab fa-playstation" style="margin-left:3px;"></i>${esc(platform)}</span>
+          <span class="badge badge-pending" style="font-size:0.75rem;"><i class="fas fa-tag" style="margin-left:3px;"></i>${esc(catLabel[game.category] || game.category)}</span>
+          <span class="badge badge-confirmed" style="font-size:0.75rem;"><i class="fas fa-hdd" style="margin-left:3px;"></i>هارد ${esc(game.hardDrive || '1')}</span>
+          <span class="badge badge-delivered" style="font-size:0.75rem;"><i class="fas fa-database" style="margin-left:3px;"></i>${esc(game.size || '')}</span>
         </div>
 
         <div style="font-size:1.45rem; font-weight:900; color:var(--clr-gold); margin-top:0.5rem;">
@@ -1159,12 +1163,12 @@ function openGameDetailModal(gameId) {
         <h4 style="font-size:0.95rem; font-weight:800; margin-bottom:0.4rem; color:var(--clr-gold);">
           <i class="fas fa-info-circle" style="margin-left:4px;"></i> نبذة عن اللعبة
         </h4>
-        <p style="font-size:0.9rem; color:rgba(255,255,255,0.78); line-height:1.7;">${game.description}</p>
+        <p style="font-size:0.9rem; color:rgba(255,255,255,0.78); line-height:1.7;">${esc(game.description)}</p>
       </div>` : ''}
 
     <button
       class="btn btn-gold btn-full btn-lg"
-      onclick="handleCardAction('${game.id}'); closeGameDetailModal();"
+      onclick="handleCardAction('${esc(game.id)}'); closeGameDetailModal();"
       style="margin-top:0.5rem; font-weight:800;"
     >
       <i class="fas ${inCart ? 'fa-check' : 'fa-cart-plus'}"></i>
@@ -1218,7 +1222,8 @@ function showToast(msg, type = 'success') {
   const toast = document.createElement('div');
   toast.className = `toast toast--${type}`;
   const icons = { success: 'fa-check-circle', error: 'fa-exclamation-circle', info: 'fa-info-circle' };
-  toast.innerHTML = `<i class="fas ${icons[type] || 'fa-check-circle'}"></i> ${msg}`;
+  toast.innerHTML = `<i class="fas ${icons[type] || 'fa-check-circle'}"></i> `;
+  toast.append(msg);
   container.appendChild(toast);
 
   requestAnimationFrame(() => {
