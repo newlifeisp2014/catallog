@@ -19,6 +19,12 @@ function esc(v) {
 // قيمة آمنة داخل onclick="fn(...)"
 const jsArg = v => esc(JSON.stringify(String(v ?? '')));
 
+// الحجم: إذا مكتوب رقم بس ينعرض وياه GB
+function sizeText(v) {
+  const s = String(v ?? '').trim();
+  return /^[\d٠-٩]+([.٫][\d٠-٩]+)?$/.test(s) ? s + ' GB' : s;
+}
+
 // ── State ─────────────────────────────────────────────────────
 let allGames          = [];
 let cart              = JSON.parse(localStorage.getItem('nl_cart') || '[]');
@@ -163,9 +169,10 @@ async function fetchGames() {
     if (gamesGrid) {
       gamesGrid.innerHTML = `
         <div class="empty-state" style="grid-column:1/-1; text-align:center; padding:3rem 0;">
-          <div class="empty-state__icon" style="font-size:2.5rem; color:var(--clr-danger); margin-bottom:1rem;"><i class="fas fa-wifi-slash"></i></div>
+          <div class="empty-state__icon" style="font-size:2.5rem; color:var(--clr-danger); margin-bottom:1rem;"><i class="fas fa-wifi"></i></div>
           <div class="empty-state__title" style="font-size:1.2rem; font-weight:800;">تعذر الاتصال بالخادم</div>
           <p style="color:var(--clr-text-muted);font-size:0.88rem; margin-top:0.4rem;">يرجى التحقق من اتصال الإنترنت أو تحديث الصفحة</p>
+          <button type="button" class="btn btn-gold empty-action" onclick="fetchGames()">حاول مرة ثانية</button>
         </div>`;
     }
   }
@@ -287,7 +294,8 @@ function setHeroGame(index) {
   // الحجم
   const sizeEl = document.getElementById('heroSize');
   if (sizeEl) {
-    sizeEl.textContent = game.size || 'متوفر';
+    sizeEl.textContent = sizeText(game.size) || 'متوفر';
+    sizeEl.classList.toggle('gb', Boolean(game.size));
   }
 
   // التاجات والتصنيف
@@ -520,6 +528,7 @@ function clearSearch() {
   if (searchInput) {
     searchInput.value = '';
     searchQuery = '';
+    document.body.classList.remove('is-searching');
     if (searchClearBtn) searchClearBtn.style.display = 'none';
     renderGames(true);
     searchInput.focus();
@@ -529,7 +538,8 @@ function clearSearch() {
 // ── Render Games Grid ─────────────────────────────────────────
 function renderGames(resetLimit = true) {
   if (resetLimit) currentRenderLimit = 36;
-  const q = searchQuery.toLowerCase();
+  const q = searchQuery;
+  const found = q ? new Set(searchGames(allGames, q)) : null;
 
   const filtered = allGames.filter(g => {
     // فلتر التوفر
@@ -541,15 +551,13 @@ function renderGames(resetLimit = true) {
     }
 
     // فلتر البحث
-    const matchSearch = !q ||
-      (g.name || '').toLowerCase().includes(q) ||
-      (g.nameAr || '').toLowerCase().includes(q) ||
-      (g.category || '').toLowerCase().includes(q) ||
-      (g.isArabic && ('معرب معربة عربي'.includes(q)));
+    const matchSearch = !q || found.has(g);
 
     // فلتر التصنيف
     let matchCat = true;
-    if (activeCategory === 'isNew') {
+    if (q) {
+      // البحث يشمل كل التصنيفات
+    } else if (activeCategory === 'isNew') {
       matchCat = Boolean(g.isNew);
     } else if (activeCategory === 'isArabic') {
       matchCat = Boolean(g.isArabic);
@@ -559,6 +567,9 @@ function renderGames(resetLimit = true) {
 
     return matchSearch && matchCat;
   });
+
+  const listTitle = document.querySelector('.catalog-main-title');
+  if (listTitle) listTitle.textContent = q ? 'نتائج البحث' : 'جميع الألعاب';
 
   // تحديث عداد الألعاب
   if (gamesCountBadge) {
@@ -570,7 +581,8 @@ function renderGames(resetLimit = true) {
       <div class="empty-state" style="grid-column:1/-1; text-align:center; padding:3rem 1rem;">
         <div class="empty-state__icon" style="font-size:2.5rem; color:var(--clr-gold); margin-bottom:0.75rem;"><i class="fas fa-search"></i></div>
         <div class="empty-state__title" style="font-size:1.25rem; font-weight:800; color:#fff;">لا توجد ألعاب مطابقة</div>
-        <p style="color:var(--clr-text-muted);font-size:0.9rem; margin-top:0.35rem;">جرب البحث بكلمة أخرى أو اختر تصنيفاً مختلفاً</p>
+        <p style="color:var(--clr-text-muted);font-size:0.9rem; margin-top:0.35rem;">${q ? 'جرب كلمة أقصر، أو راسلنا واتساب ونشوفها إلك' : 'اختر تصنيفاً مختلفاً'}</p>
+        ${q ? '<button type="button" class="btn btn-gold empty-action" onclick="clearSearch()">عرض كل الألعاب</button>' : ''}
       </div>`;
     return;
   }
@@ -578,13 +590,20 @@ function renderGames(resetLimit = true) {
   // ترتيب الألعاب
   const sorted = sortGamesList(filtered, currentSort);
 
-  gamesGrid.innerHTML = '';
-  const gamesToShow = sorted.slice(0, currentRenderLimit);
+  // عند النزول تنضاف الألعاب الجديدة فقط، بدون إعادة رسم الموجود
+  let from = 0;
+  if (resetLimit) {
+    gamesGrid.innerHTML = '';
+  } else {
+    document.getElementById('loadMoreTrigger')?.remove();
+    from = gamesGrid.querySelectorAll('.game-card').length;
+  }
 
-  gamesToShow.forEach((game, i) => {
+  sorted.slice(from, currentRenderLimit).forEach((game, i) => {
     const inCart = cart.some(c => c.id === game.id);
     const card   = buildGameCard(game, inCart, i);
     gamesGrid.appendChild(card);
+    if (!q) animateCardIn(card);
   });
 
   // Infinite Scroll Trigger
@@ -619,6 +638,24 @@ function renderGames(resetLimit = true) {
   }
 }
 
+// ── دخول خفيف للكروت من توصل للشاشة ───────────────────────────
+const cardObserver = ('IntersectionObserver' in window && !window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+  ? new IntersectionObserver(entries => {
+      entries.filter(e => e.isIntersecting).forEach((e, i) => {
+        cardObserver.unobserve(e.target);
+        e.target.style.animationDelay = `${Math.min(i, 5) * 45}ms`;
+        e.target.classList.replace('wait', 'enter');
+        e.target.addEventListener('animationend', () => e.target.classList.remove('enter'), { once: true });
+      });
+    }, { rootMargin: '0px 0px 60px 0px' })
+  : null;
+
+function animateCardIn(card) {
+  if (!cardObserver) return;
+  card.classList.add('wait');
+  cardObserver.observe(card);
+}
+
 function loadMoreGames() {
   currentRenderLimit += 36;
   renderGames(false);
@@ -633,7 +670,6 @@ function buildGameCard(game, inCart, index) {
   card.className = `game-card ${inCart ? 'in-cart' : ''} ${isNew ? 'is-new' : ''}`;
   card.setAttribute('role', 'listitem');
   card.setAttribute('data-id', game.id);
-  card.style.animationDelay = `${(index % 12) * 0.04}s`;
 
   card.innerHTML = `
     <div class="game-card__img-wrap" onclick="openGameDetailModal('${esc(game.id)}')">
@@ -682,7 +718,7 @@ function buildGameCard(game, inCart, index) {
       </div>
       <div class="game-card__meta">
         <span><i class="fas fa-tag" style="font-size:0.65rem;margin-left:3px;"></i>${esc(catLabel[game.category] || game.category)}</span>
-        <span>${esc(game.size || '')}</span>
+        <span class="gb">${esc(sizeText(game.size))}</span>
       </div>
       <div style="display:flex; justify-content:space-between; align-items:center; margin-top:0.4rem;">
         <div class="game-card__price" style="margin-top:0;">
@@ -694,6 +730,7 @@ function buildGameCard(game, inCart, index) {
           onclick="event.stopPropagation(); handleCardAction('${esc(game.id)}')"
           id="body-btn-${esc(game.id)}"
           title="${inCart ? 'في السلة' : 'إضافة للسلة'}"
+          aria-label="${inCart ? 'في السلة، افتح السلة' : 'إضافة للسلة'}: ${esc(game.nameAr || game.name)}"
         >
           <i class="fas ${inCart ? 'fa-check' : 'fa-cart-plus'}"></i>
         </button>
@@ -725,7 +762,7 @@ function addToCart(id) {
   saveCart();
   updateCartBadge();
   updateCardState(id, true);
-  showToast(`تمت إضافة "${game.nameAr || game.name}" إلى السلة 🎮`);
+  showToast(`انضافت للسلة: \u2068${game.nameAr || game.name}\u2069`);
 }
 
 function removeFromCart(id) {
@@ -852,9 +889,9 @@ function updateCartHddMeter() {
 
   if (statusText) {
     statusText.innerHTML = `
-      <span style="color:#fff; font-weight:700;">المستخدم: ${totalGB.toFixed(1)} GB (${fillPct}%)</span>
+      <span style="color:#fff; font-weight:700;">المستخدم: <span class="gb">${totalGB.toFixed(1)} GB</span> (${fillPct}%)</span>
       <span style="color:${isOver ? 'var(--clr-danger)' : 'var(--clr-teal)'}; font-weight:700;">
-        ${isOver ? `⚠️ يتجاوز السعة بـ ${(totalGB - usableGB).toFixed(1)} GB!` : `متبقي: ~${remainingGB.toFixed(0)} GB`}
+        ${isOver ? `⚠️ يتجاوز السعة بـ <span class="gb">${(totalGB - usableGB).toFixed(1)} GB</span>` : `متبقي: <span class="gb">${remainingGB.toFixed(0)} GB</span>`}
       </span>
     `;
   }
@@ -925,7 +962,7 @@ function renderCartItems() {
         <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
           <div class="cart-item__price">${Number(item.price).toLocaleString()} دينار</div>
           <span style="font-size:0.71rem;background:rgba(255,255,255,0.06);color:var(--clr-text-muted);border-radius:4px;padding:0.1rem 0.4rem;">هارد ${esc(item.hardDrive || '1')}</span>
-          ${item.size ? `<span style="font-size:0.73rem;background:rgba(124,58,237,0.15);color:var(--clr-primary-light);border-radius:4px;padding:0.1rem 0.4rem;font-weight:600;"><i class="fas fa-hdd" style="font-size:0.65rem;margin-left:2px;"></i>${esc(item.size)}</span>` : ''}
+          ${item.size ? `<span style="font-size:0.73rem;background:rgba(124,58,237,0.15);color:var(--clr-primary-light);border-radius:4px;padding:0.1rem 0.4rem;font-weight:600;"><i class="fas fa-hdd" style="font-size:0.65rem;margin-left:2px;"></i><span class="gb">${esc(sizeText(item.size))}</span></span>` : ''}
         </div>
       </div>
       <button class="cart-item__remove" onclick="removeFromCart('${esc(item.id)}')" aria-label="حذف ${esc(item.nameAr || item.name)}">
@@ -1147,7 +1184,7 @@ function openGameDetailModal(gameId) {
           <span class="badge" style="background:rgba(59,130,246,0.15); color:#60a5fa; border:1px solid rgba(59,130,246,0.3); font-size:0.75rem;"><i class="fab fa-playstation" style="margin-left:3px;"></i>${esc(platform)}</span>
           <span class="badge badge-pending" style="font-size:0.75rem;"><i class="fas fa-tag" style="margin-left:3px;"></i>${esc(catLabel[game.category] || game.category)}</span>
           <span class="badge badge-confirmed" style="font-size:0.75rem;"><i class="fas fa-hdd" style="margin-left:3px;"></i>هارد ${esc(game.hardDrive || '1')}</span>
-          <span class="badge badge-delivered" style="font-size:0.75rem;"><i class="fas fa-database" style="margin-left:3px;"></i>${esc(game.size || '')}</span>
+          <span class="badge badge-delivered" style="font-size:0.75rem;"><i class="fas fa-database" style="margin-left:3px;"></i><span class="gb">${esc(sizeText(game.size))}</span></span>
         </div>
 
         <div style="font-size:1.45rem; font-weight:900; color:var(--clr-gold); margin-top:0.5rem;">
@@ -1190,6 +1227,33 @@ function handleGameDetailOverlayClick(e) {
   if (e.target.id === 'gameDetailOverlay') closeGameDetailModal();
 }
 
+// ── زر الرجوع بالموبايل يسد النافذة المفتوحة بدل ما يطلع من الصفحة ──
+function setupBackButton() {
+  const layers = [cartOverlay, document.getElementById('gameDetailOverlay'), trailerOverlay].filter(Boolean);
+  const anyOpen = () => layers.some(l => l.classList.contains('active'));
+  let pushed = false, ownBack = false;
+
+  const sync = () => {
+    const open = anyOpen();
+    document.body.style.overflow = open ? 'hidden' : '';
+    if (open && !pushed && !ownBack) { pushed = true; history.pushState({ nlLayer: 1 }, ''); }
+    else if (!open && pushed) {
+      pushed = false; ownBack = true;
+      history.back();
+      setTimeout(() => { if (ownBack) { ownBack = false; sync(); } }, 400);
+    }
+  };
+  const watcher = new MutationObserver(sync);
+  layers.forEach(l => watcher.observe(l, { attributes: true, attributeFilter: ['class'] }));
+
+  window.addEventListener('popstate', () => {
+    if (ownBack) { ownBack = false; sync(); return; }
+    if (!pushed) return;
+    pushed = false;
+    closeCart(); closeGameDetailModal(); closeTrailerModal();
+  });
+}
+
 // ── Search & Filter Listeners ─────────────────────────────────
 function setupListeners() {
   // Live search in navbar
@@ -1199,9 +1263,14 @@ function setupListeners() {
       if (searchClearBtn) {
         searchClearBtn.style.display = searchQuery ? 'flex' : 'none';
       }
+      const started = Boolean(searchQuery) && !document.body.classList.contains('is-searching');
+      document.body.classList.toggle('is-searching', Boolean(searchQuery));
       renderGames(true);
+      if (started || searchQuery) window.scrollTo(0, 0);
     });
   }
+
+  setupBackButton();
 
   // Close modals on Escape
   document.addEventListener('keydown', e => {
@@ -1219,6 +1288,7 @@ function showToast(msg, type = 'success') {
   const container = document.getElementById('toastContainer');
   if (!container) return;
 
+  container.replaceChildren(); // رسالة وحدة بالشاشة، ما تتراكم
   const toast = document.createElement('div');
   toast.className = `toast toast--${type}`;
   const icons = { success: 'fa-check-circle', error: 'fa-exclamation-circle', info: 'fa-info-circle' };

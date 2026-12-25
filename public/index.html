@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>NewLife — كتالوج الألعاب</title>
   <meta name="description" content="تصفح واطلب أحدث ألعاب البلايستيشن بجودة عالية وتثبيت سريع — NewLife">
   <meta name="theme-color" content="#07050f">
@@ -34,6 +34,7 @@
   <!-- Styles -->
   <link rel="stylesheet" href="/css/variables.css">
   <link rel="stylesheet" href="/css/main.css">
+  <link rel="stylesheet" href="/css/shop.css">
 </head>
 <body class="gaming-catalog-body">
 
@@ -57,7 +58,7 @@
         type="search"
         class="nav-search-bar__input"
         id="searchInput"
-        placeholder="ابحث عن لعبة، مطوّر، أو نوع..."
+        placeholder="اسم اللعبة أو نوعها، مثل: رعب"
         autocomplete="off"
         aria-label="البحث عن ألعاب"
       >
@@ -69,7 +70,7 @@
     <!-- Right/Left Actions (WhatsApp + Orders + Cart) -->
     <div class="nl-nav__actions">
       <!-- WhatsApp Quick Contact Pill -->
-      <a href="https://wa.me/9647732521767" target="_blank" rel="noopener" class="nav-whatsapp-pill" id="navWhatsAppPill" title="تواصل عبر الواتساب">
+      <a href="https://wa.me/9647732521767" target="_blank" rel="noopener" class="nav-whatsapp-pill" id="navWhatsAppPill" title="تواصل عبر الواتساب" aria-label="واتساب المحل 07732521767">
         <i class="fab fa-whatsapp"></i>
         <span class="whatsapp-text">07732521767</span>
       </a>
@@ -183,7 +184,7 @@
 
 
       <!-- Sort & Platform Group -->
-      <div style="display:flex; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+      <div class="catalog-tools" style="display:flex; align-items:center; gap:0.75rem; flex-wrap:wrap;">
         <!-- Platform Switcher -->
         <div class="platform-pills-group" id="platformTabs" style="display:inline-flex; background:var(--clr-surface); border:1px solid var(--clr-border-light); border-radius:var(--radius-full); padding:3px; gap:2px;">
           <button type="button" class="cat-pill active" style="padding:0.3rem 0.75rem; font-size:0.78rem; border:none;" onclick="selectPlatform('all', this)">الكل</button>
@@ -197,7 +198,7 @@
             <span>ترتيب حسب:</span>
           </label>
           <select id="sortSelect" class="catalog-sort-select" onchange="handleSortChange(this.value)" aria-label="ترتيب الألعاب">
-            <option value="newest" selected>الأحدث إضافة 🔥</option>
+            <option value="newest" selected>الأحدث إضافة</option>
             <option value="alpha">أبجدياً (أ - ي)</option>
             <option value="priceAsc">السعر: من الأقل للأعلى</option>
             <option value="priceDesc">السعر: من الأعلى للأقل</option>
@@ -208,7 +209,7 @@
 
     <!-- Horizontal Scrollable Category Pills with Live Counts -->
     <div class="categories-nav-wrapper">
-      <button class="cat-nav-btn cat-nav-btn--prev" id="catNavPrev" onclick="scrollCategories(-240)" aria-label="تمرير لليمين">
+      <button class="cat-nav-btn cat-nav-btn--prev" id="catNavPrev" onclick="scrollCategories(240)" aria-label="تمرير لليمين">
         <i class="fas fa-chevron-right"></i>
       </button>
 
@@ -216,7 +217,7 @@
         <!-- Rendered dynamically via JS with real game counts! -->
       </div>
 
-      <button class="cat-nav-btn cat-nav-btn--next" id="catNavNext" onclick="scrollCategories(240)" aria-label="تمرير لليسار">
+      <button class="cat-nav-btn cat-nav-btn--next" id="catNavNext" onclick="scrollCategories(-240)" aria-label="تمرير لليسار">
         <i class="fas fa-chevron-left"></i>
       </button>
     </div>
@@ -358,6 +359,7 @@
   <div class="toast-container" id="toastContainer" aria-live="assertive"></div>
 
   <!-- ─── Scripts ─── -->
-  <script src="/js/main.js?v=3.0"></script>
+  <script src="/js/search.js?v=3.1"></script>
+  <script src="/js/main.js?v=3.1"></script>
 </body>
 </html>

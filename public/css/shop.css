@@ -1,0 +1,104 @@
+/* تحسينات واجهة الزبون — تنقرا بصفحة الكتالوك و"طلباتي" فقط.
+   منفصلة عن main.css لأن صفحة الباركود qr.html تستخدم main.css. */
+
+.gb { white-space: nowrap; direction: ltr; unicode-bidi: isolate; display: inline-block; }
+
+/* العربي بدون تباعد بين الحروف */
+.nl-nav__brand-info .brand-subtitle,
+.hero-showcase__tag, .game-card__badge-new, .game-card__badge-new span, .hero-showcase__tag span,
+.catalog-main-title { letter-spacing: 0; }
+
+/* البحث: العدسة يمين والمسح يسار */
+.nav-search-bar__icon { left: auto; right: 1.1rem; z-index: 1; }
+.nav-search-bar__input { padding: 0 3rem; }
+.nav-search-bar__input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+.nav-search-bar__clear { right: auto; left: 2px; width: 42px; height: 42px; font-size: 0.9rem; background: transparent; z-index: 1; }
+
+/* أثناء البحث تظهر النتائج مباشرة تحت خانة البحث */
+body.is-searching .hero-showcase,
+body.is-searching .categories-nav-wrapper { display: none; }
+body.is-searching #pwaInstallBanner { display: none !important; }
+body.is-searching .catalog-section { margin-top: 1rem; margin-bottom: 1rem; }
+
+.empty-action { margin-top: 1.1rem; min-height: 44px; }
+
+/* اللعبة المضافة للسلة تبين بالأخضر */
+.game-card.in-cart .game-card__body .btn-gold { background: var(--clr-success); color: #07050f; }
+
+:where(a, button, select, [tabindex]):focus-visible { outline: 3px solid var(--clr-gold); outline-offset: 2px; }
+
+/* دخول خفيف للكروت */
+.game-card.wait { opacity: 0; }
+.game-card.enter { animation: cardEnter .38s cubic-bezier(.2,.7,.3,1) both; }
+@keyframes cardEnter { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+
+/* شاشات اللمس: الزر المخفي فوك الصورة كان يضيف للسلة بالغلط */
+@media (hover: none) {
+  .game-card__overlay { display: none; }
+  .game-card:hover { transform: none; }
+}
+
+@media (max-width: 768px) {
+  .nl-nav { padding: 0.6rem 1rem; gap: 0.6rem; }
+  .nl-nav__brand-icon { width: 40px; height: 40px; }
+  .nl-nav__actions { justify-content: flex-end; gap: 0.5rem; }
+  .nl-nav__actions .btn { min-height: 44px; }
+  .gaming-catalog-body .nav-search-bar { order: 3; }
+  .nav-whatsapp-pill { width: 44px; height: 44px; padding: 0; justify-content: center; }
+  .nav-whatsapp-pill i { font-size: 1.4rem; }
+  .nav-whatsapp-pill .whatsapp-text { display: none; }
+  .nav-orders-btn { padding-inline: 0.7rem; color: var(--clr-text); }
+  .nav-orders-btn i { display: none; }
+  .nav-search-bar__input, .form-input, .eom-search input { font-size: 16px; }
+
+  /* اللعبة المميزة مختصرة حتى توصل الألعاب أسرع */
+  .hero-showcase { padding: 1rem 0 1.1rem; }
+  .hero-showcase__container { gap: 0; }
+  .hero-showcase__info { width: 100%; min-width: 0; gap: 0.5rem; }
+  .hero-showcase__title { font-size: 1.4rem; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .hero-showcase__subtitle, .hero-showcase__desc, .hero-showcase__slider-wrap { display: none !important; }
+  .hero-showcase__actions { width: 100%; flex-wrap: nowrap; gap: 0.5rem; margin-top: 0.3rem; }
+  .hero-btn { flex: 1 1 auto; justify-content: center; min-height: 46px; padding: 0.5rem; gap: 0.35rem; font-size: 0.88rem; white-space: nowrap; }
+
+  .catalog-section { margin-top: 1rem; margin-bottom: 1rem; }
+  .catalog-header-bar { gap: 0.7rem; padding-bottom: 0.8rem; margin-bottom: 0.8rem; }
+  .catalog-main-title { font-size: 1.35rem; }
+  .catalog-tools { flex-wrap: nowrap !important; gap: 0.5rem !important; }
+  .catalog-tools .cat-pill { min-height: 38px; padding-inline: 0.7rem !important; }
+  .catalog-tools .cat-pill i { display: none; }
+  .catalog-tools .catalog-sort-group { flex: 1; min-width: 0; }
+  .catalog-tools .catalog-sort-label { display: none; }
+  .catalog-tools .catalog-sort-select { width: 100%; min-width: 0; min-height: 44px; }
+  .categories-scroll-track .cat-pill { min-height: 44px; }
+  .cat-nav-btn { display: none; }
+
+  .game-card__body { padding: 0.75rem; }
+  .game-card__title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 2.6em; }
+  .game-card__meta { color: #a99cc9; }
+  .game-card__body .btn-gold { width: 44px; height: 44px; padding: 0 !important; justify-content: center; font-size: 1.05rem !important; border-radius: 12px !important; }
+  .float-cart { display: none; } /* السلة ثابتة بالشريط الفوگ */
+  .game-card__new-tag { display: none; }
+  .hero-showcase__title, .game-card__title { unicode-bidi: plaintext; text-align: right; }
+
+  .cart-drawer__close { min-width: 44px; height: 44px; flex-shrink: 0; }
+  .cart-item__remove { min-width: 44px; min-height: 44px; }
+
+  .toast-container { width: calc(100vw - 2rem); top: auto; bottom: calc(1.25rem + env(safe-area-inset-bottom)); }
+  .toast { border-radius: 14px; }
+
+  .search-row .form-input { min-width: 0; }
+  .search-card { padding: 1.25rem; }
+  .eom-close { width: 44px; height: 44px; }
+}
+
+@media (max-width: 359px) {
+  .nl-nav { padding-inline: 0.75rem; }
+  .nl-nav__brand-icon, .nl-nav__brand-info .brand-subtitle { display: none; }
+  .hero-btn { font-size: 0.8rem; }
+  .hero-btn i { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-card.enter { animation: none; }
+  .game-card.wait { opacity: 1; }
+}

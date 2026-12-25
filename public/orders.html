@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
   <link rel="stylesheet" href="/css/variables.css">
   <link rel="stylesheet" href="/css/main.css">
+  <link rel="stylesheet" href="/css/shop.css">
 
   <style>
     /* ─── Orders Page ─── */
@@ -247,7 +248,7 @@
         <div class="search-card__title"><i class="fas fa-search"></i> البحث عن طلباتك</div>
         <div class="search-card__subtitle">أدخل رقم الهاتف الذي استخدمته عند الطلب</div>
         <div class="search-row">
-          <input type="tel" id="searchPhone" class="form-input" placeholder="07xxxxxxxxx"
+          <input type="tel" id="searchPhone" class="form-input" aria-label="رقم الهاتف" placeholder="07xxxxxxxxx"
             autocomplete="tel" onkeydown="if(event.key==='Enter') fetchOrders()">
           <button class="btn btn-primary" onclick="fetchOrders()" id="searchBtn" style="flex-shrink:0;white-space:nowrap;">
             <i class="fas fa-search"></i> بحث
@@ -291,7 +292,7 @@
           </div>
           <div class="eom-search">
             <i class="fas fa-search"></i>
-            <input type="text" id="eomSearchInput" placeholder="ابحث عن لعبة..." oninput="renderEOMCatalog()">
+            <input type="text" id="eomSearchInput" aria-label="ابحث عن لعبة" placeholder="ابحث عن لعبة..." oninput="renderEOMCatalog()">
           </div>
           <div class="eom-panel-body" id="eomCatalogList"></div>
         </div>
@@ -324,6 +325,7 @@
     </div>
   </div>
 
+  <script src="/js/search.js?v=3.1"></script>
   <script>
     /* ══════════════════════════════════════════
        State
@@ -356,6 +358,11 @@
     /* ══════════════════════════════════════════
        حساب مجموع الأحجام
     ══════════════════════════════════════════ */
+// الحجم: إذا مكتوب رقم بس ينعرض وياه GB
+function sizeText(v) {
+  const s = String(v ?? '').trim();
+  return /^[\d٠-٩]+([.٫][\d٠-٩]+)?$/.test(s) ? s + ' GB' : s;
+}
     function parseSizeToGB(sizeStr) {
       const s = String(sizeStr || '')
         .replace(/[٠-٩]/g, d => d.charCodeAt(0) - 0x0660)
@@ -519,7 +526,7 @@
                   const cancelObj = cancelledGames.find(x => x.id === gId);
                   return `<li style="${cancelObj ? 'text-decoration:line-through;opacity:0.6;' : ''}">
                     <strong>${esc(g.name_ar||g.nameAr||g.name)}</strong> — هارد ${esc(g.hardDrive||g.hard_drive||'1')}
-                    ${g.size ? ` <span style="font-size:0.78rem;background:rgba(124,58,237,0.15);color:var(--clr-primary-light);border-radius:3px;padding:0.05rem 0.35rem;font-weight:600;margin-right:4px;"><i class="fas fa-hdd" style="font-size:0.6rem;margin-left:2px;"></i>${esc(g.size)}</span>` : ''}
+                    ${g.size ? ` <span style="font-size:0.78rem;background:rgba(124,58,237,0.15);color:var(--clr-primary-light);border-radius:3px;padding:0.05rem 0.35rem;font-weight:600;margin-right:4px;"><i class="fas fa-hdd" style="font-size:0.6rem;margin-left:2px;"></i><span class="gb">${esc(sizeText(g.size))}</span></span>` : ''}
                     ${isDone && !cancelObj ? `<span style="font-size:0.72rem;color:var(--clr-success);margin-right:auto;font-weight:700;"><i class="fas fa-check-circle"></i> جاهزة</span>` : ''}
                     ${cancelObj ? `<span style="font-size:0.72rem;color:var(--clr-danger);margin-right:auto;">ملغاة (${esc(cancelObj.reason)})</span>` : ''}
                   </li>`;
@@ -665,11 +672,7 @@
       const q    = document.getElementById('eomSearchInput').value.trim().toLowerCase();
       const list = document.getElementById('eomCatalogList');
 
-      const filtered = allCatalogGames.filter(g => {
-        if (!q) return true;
-        return (g.name||'').toLowerCase().includes(q) ||
-               (g.nameAr||'').toLowerCase().includes(q);
-      });
+      const filtered = q ? searchGames(allCatalogGames, q) : allCatalogGames;
 
       if (filtered.length === 0) {
         list.innerHTML = `<div class="eom-empty"><i class="fas fa-search"></i>لا توجد نتائج</div>`;
@@ -684,7 +687,7 @@
             onerror="this.src='https://placehold.co/36x48/110e20/7c3aed?text=🎮'">
           <div class="eom-catalog-info">
             <div class="eom-catalog-name">${esc(g.nameAr||g.name)}</div>
-            <div class="eom-catalog-meta">هارد ${esc(g.hardDrive||'1')} • ${esc(g.size||'')}</div>
+            <div class="eom-catalog-meta">هارد ${esc(g.hardDrive||'1')} • <span class="gb">${esc(sizeText(g.size))}</span></div>
           </div>
           <div class="eom-catalog-price">${Number(g.price).toLocaleString()}</div>
           <i class="fas ${alreadyIn ? 'fa-check' : 'fa-plus-circle'} eom-add-icon"
@@ -716,7 +719,7 @@
             onerror="this.src='https://placehold.co/36x48/110e20/7c3aed?text=🎮'">
           <div class="eom-order-info">
             <div class="eom-order-name">${esc(g.nameAr||g.name)}</div>
-            <div class="eom-order-meta">هارد ${esc(g.hardDrive||'1')} • ${esc(g.size||'')}</div>
+            <div class="eom-order-meta">هارد ${esc(g.hardDrive||'1')} • <span class="gb">${esc(sizeText(g.size))}</span></div>
           </div>
           <div class="eom-order-price">${Number(g.price).toLocaleString()}</div>
           <button class="eom-remove-btn" onclick="removeGameFromOrder(${idx})" title="حذف من الطلب">
