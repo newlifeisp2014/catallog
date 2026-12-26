@@ -18,6 +18,9 @@
 body.is-searching .hero-showcase,
 body.is-searching .categories-nav-wrapper { display: none; }
 body.is-searching #pwaInstallBanner { display: none !important; }
+
+/* شريط التثبيت جوه السلة وتفاصيل اللعبة، كان يغطي زر "إرسال الطلب" */
+#pwaInstallBanner { z-index: calc(var(--z-modal) - 1) !important; }
 body.is-searching .catalog-section { margin-top: 1rem; margin-bottom: 1rem; }
 
 .empty-action { margin-top: 1.1rem; min-height: 44px; }
