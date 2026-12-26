@@ -56,11 +56,18 @@ const COLORS = [
 ];
 const DOT = ['#1b1b20', '#dcdce2', '#c00d1e', '#1546c8'];
 
+/* ---------- بطاقة الأسعار: قبل كلشي حتى تشتغل لو الجوستك ما طلع ---------- */
+let last = null;
+const card = on => { $('card').inert = !on; $('card').dataset.open = on ? 1 : 0; if (on) { last = document.activeElement; $('close').focus({ preventScroll: true }); } else last?.focus({ preventScroll: true }); };
+$('prices').onclick = () => card(true); $('close').onclick = () => card(false);
+addEventListener('keydown', e => { if (e.key === 'Escape' && $('card').dataset.open === '1') card(false); });
+
 /* ---------- المشهد ---------- */
 let renderer;
-const say = t => { $('msg').textContent = t; };
+// إذا الجهاز ما يعرض 3D أو الملف ما وصل: صورة ثابتة بدل صفحة فارغة
+const say = t => { clearTimeout(window.padTimer); $('msg').textContent = t; $('still').hidden = false; $('still').src = HERE + 'controller.webp'; $('spin').hidden = $('colors').hidden = $('keys').hidden = $('hint').hidden = true; };
 try { renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true, alpha: true }); }
-catch { clearTimeout(window.padTimer); say('متصفحك ما يدعم العرض ثلاثي الأبعاد'); throw new Error('WebGL unavailable'); }
+catch { say('جهازك ما يعرض الجوستك المتحرك، وهاي صورته'); throw new Error('WebGL unavailable'); }
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.toneMapping = THREE.NeutralToneMapping;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(30, 1, 5, 300);
@@ -208,10 +215,6 @@ size(); new ResizeObserver(size).observe($('stage'));
 /* ---------- الأزرار مال الصفحة ---------- */
 function spin(on) { spinOn = on; still = 0; $('spin').textContent = on ? 'وكف الدوران' : 'خليه يفتر'; $('spin').setAttribute('aria-pressed', on); }
 $('spin').onclick = () => spin(!spinOn); spin(spinOn);
-let last = null;
-const card = on => { $('card').inert = !on; $('card').dataset.open = on ? 1 : 0; if (on) { last = document.activeElement; $('close').focus({ preventScroll: true }); } else last?.focus({ preventScroll: true }); };
-$('prices').onclick = () => card(true); $('close').onclick = () => card(false);
-addEventListener('keydown', e => { if (e.key === 'Escape' && $('card').dataset.open === '1') card(false); });
 function paint(i) {
   const [, shell, bg, ink, word] = COLORS[i], st = document.documentElement.style;
   tint.uTint.value = shell ? 1 : 0; if (shell) tint.uShell.value.set(shell);
@@ -254,4 +257,4 @@ function frame() {
 build().then(() => {
   ready = true; clearTimeout(window.padTimer); $('msg').hidden = true; renderer.setAnimationLoop(frame);
   window.pad3d = { renderer, scene, camera, orbit, frame, keys, tried, paint, spin, hit, pad, tint };
-}).catch(e => { console.error(e); clearTimeout(window.padTimer); say('ما كدرنا نجيب الجوستك، حدّث الصفحة وجرب مرة ثانية'); });
+}).catch(e => { console.error(e); say('ما وصل الجوستك المتحرك، حدّث الصفحة وجرب مرة ثانية'); });
